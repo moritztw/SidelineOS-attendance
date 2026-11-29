@@ -1,0 +1,92 @@
+{
+  "id": "attendance",
+  "name": "Anwesenheit & Kalender",
+  "kurzbeschreibung": "Teamkalender, zielgruppengenaue Einladungen über flexible Gruppen & Rollen, 4-Stufen-Rückmeldung, Langzeitabwesenheiten, Live-Check-In und Statistiken.",
+  "version": "2.0.0",
+  "sdkVersion": "2.0",
+  "minCoreVersion": "0.2.0",
+  "author": "moritztw",
+  "repositoryUrl": "https://github.com/moritztw/SidelineOS-attendance",
+  "icon": "clipboard-check",
+  "permissions": [
+    "db:plugin-schema",
+    "storage:team-rw",
+    "notifications:send",
+    "ui:account-panel",
+    "ui:club-panel"
+  ],
+  "storagePrefix": "attendance",
+  "navigation": {
+    "surface": "app",
+    "scopes": ["team"],
+    "sidebarGroups": [
+      {
+        "id": "termine",
+        "label": "Termine",
+        "items": [
+          {
+            "id": "overview",
+            "label": "Übersicht",
+            "routeSegment": "overview"
+          },
+          {
+            "id": "calendar",
+            "label": "Kalender",
+            "routeSegment": "calendar"
+          },
+          {
+            "id": "absences",
+            "label": "Abwesenheiten",
+            "routeSegment": "absences"
+          }
+        ]
+      },
+      {
+        "id": "auswertung",
+        "label": "Auswertung",
+        "items": [
+          {
+            "id": "stats",
+            "label": "Statistiken",
+            "routeSegment": "stats"
+          }
+        ]
+      },
+      {
+        "id": "verwaltung",
+        "label": "Verwaltung",
+        "items": [
+          {
+            "id": "checkin",
+            "label": "Live-Check-In",
+            "routeSegment": "checkin",
+            "requiredTeamRoles": ["TEAM_ADMIN", "STAFF"]
+          },
+          {
+            "id": "editor",
+            "label": "Neuer Termin",
+            "routeSegment": "editor",
+            "requiredTeamRoles": ["TEAM_ADMIN", "STAFF"]
+          }
+        ]
+      }
+    ],
+    "settingsPanels": [
+      {
+        "id": "attendance-user-prefs",
+        "target": "account",
+        "group": "Module",
+        "label": "Anwesenheit & Erinnerungen",
+        "routeSegment": "attendance"
+      },
+      {
+        "id": "attendance-team-config",
+        "target": "club",
+        "group": "Module",
+        "label": "Anwesenheit, Fristen & Check-In",
+        "routeSegment": "attendance",
+        "requiredTeamRoles": ["TEAM_ADMIN"]
+      }
+    ]
+  }
+}

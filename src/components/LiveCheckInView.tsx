@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, Check, CheckSquare, PauseCircle, X } from 'lucide-react';
-import type { SpielerUnit } from '@sidelineos/plugin-sdk';
-import { collectAvailablePositions, filterParticipants } from '../services/targeting.ts';
+import {
+  collectAvailableGroups,
+  collectAvailablePositions,
+  filterParticipants,
+} from '../services/targeting.ts';
 import type {
+  AttendanceGroup,
   CheckInStatus,
   EventDetailView,
   EventSummaryView,
@@ -17,6 +21,9 @@ export function LiveCheckInView({
   loadingDetail,
   liveCheckinEnabled,
   roster,
+  groups,
+  userGroups,
+  isReadOnly = false,
   locale = 'de',
   onSelectEvent,
   onSaveCheckIn,
@@ -28,17 +35,24 @@ export function LiveCheckInView({
   loadingDetail: boolean;
   liveCheckinEnabled: boolean;
   roster: RosterMember[];
+  groups: AttendanceGroup[];
+  userGroups: string[];
+  isReadOnly?: boolean;
   locale?: string;
   onSelectEvent: (eventId: string) => void;
   onSaveCheckIn: (eventId: string, userUuid: string, actualStatus: CheckInStatus) => Promise<void>;
-  onOpenTeamSettings: () => void;
+  onOpenTeamSettings?: () => void;
 }) {
   const isEn = locale.startsWith('en');
-  const [unitFilter, setUnitFilter] = useState<SpielerUnit | 'ALL'>('ALL');
+  const [groupFilter, setGroupFilter] = useState<string>('ALL');
   const [positionFilter, setPositionFilter] = useState<string>('ALL');
   const [busyUserUuid, setBusyUserUuid] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const availableGroups = useMemo(
+    () => collectAvailableGroups(roster, groups, userGroups),
+    [roster, groups, userGroups]
+  );
   const availablePositions = useMemo(() => collectAvailablePositions(roster), [roster]);
 
   useEffect(() => {
@@ -53,11 +67,11 @@ export function LiveCheckInView({
   const filteredParticipants = useMemo(() => {
     if (!detail) return [];
     return filterParticipants(detail.participants, {
-      unit: unitFilter,
+      group: groupFilter,
       position: positionFilter,
       status: 'ALL',
     });
-  }, [detail, unitFilter, positionFilter]);
+  }, [detail, groupFilter, positionFilter]);
 
   const checkedCounts = useMemo(() => {
     let present = 0;
@@ -82,22 +96,24 @@ export function LiveCheckInView({
         </h2>
         <p className="text-xs text-sl-muted max-w-md mx-auto">
           {isEn
-            ? 'Team Admins can enable on-field Soll-vs-Ist check-in in the team attendance settings.'
-            : 'Team-Admins können das optionale Live-Check-In-Werkzeug für den Platzbetrieb in den Team-Einstellungen freischalten.'}
+            ? 'Team Admins can enable on-field Soll-vs-Ist check-in under Club Settings → Modules → Attendance, Deadlines & Check-In.'
+            : 'Team-Admins können das optionale Live-Check-In-Werkzeug unter Vereins-Einstellungen → Module → Anwesenheit, Fristen & Check-In freischalten.'}
         </p>
-        <button
-          type="button"
-          onClick={onOpenTeamSettings}
-          className="px-4 py-2 rounded-lg bg-sl-accent hover:bg-sl-accent-hover text-xs font-semibold text-sl-accent-contrast"
-        >
-          {isEn ? 'Open Team Settings' : 'Team-Einstellungen öffnen'}
-        </button>
+        {onOpenTeamSettings && (
+          <button
+            type="button"
+            onClick={onOpenTeamSettings}
+            className="px-4 py-2 rounded-lg bg-sl-accent hover:bg-sl-accent-hover text-xs font-semibold text-sl-accent-contrast"
+          >
+            {isEn ? 'Open Team Settings' : 'Team-Einstellungen öffnen'}
+          </button>
+        )}
       </section>
     );
   }
 
   async function handleTap(userUuid: string, status: CheckInStatus) {
-    if (!detail) return;
+    if (!detail || isReadOnly) return;
     setBusyUserUuid(userUuid);
     setError(null);
     try {
@@ -135,7 +151,6 @@ export function LiveCheckInView({
 
   return (
     <div className="space-y-4">
-      {/* Kopf- & Filterkarte + 4er-Ist-Kennzahlen */}
       <section className="rounded-xl border border-sl-border bg-sl-surface p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-lg font-semibold text-sl-heading">
@@ -156,29 +171,35 @@ export function LiveCheckInView({
               ))}
             </select>
 
-            <select
-              value={unitFilter}
-              onChange={(e) => setUnitFilter(e.target.value as SpielerUnit | 'ALL')}
-              className="min-h-[38px] px-3 py-2 text-xs rounded-lg border border-sl-border bg-sl-canvas text-sl-heading"
-            >
-              <option value="ALL">{isEn ? 'All Units' : 'Alle Units'}</option>
-              <option value="OFFENSE">OFFENSE</option>
-              <option value="DEFENSE">DEFENSE</option>
-              <option value="SPECIAL_TEAMS">SPECIAL_TEAMS</option>
-            </select>
+            {availableGroups.length > 0 && (
+              <select
+                value={groupFilter}
+                onChange={(e) => setGroupFilter(e.target.value)}
+                className="min-h-[38px] px-3 py-2 text-xs rounded-lg border border-sl-border bg-sl-canvas text-sl-heading"
+              >
+                <option value="ALL">{isEn ? 'All Groups' : 'Alle Gruppen'}</option>
+                {availableGroups.map((grp) => (
+                  <option key={grp.key} value={grp.key}>
+                    {grp.label}
+                  </option>
+                ))}
+              </select>
+            )}
 
-            <select
-              value={positionFilter}
-              onChange={(e) => setPositionFilter(e.target.value)}
-              className="min-h-[38px] px-3 py-2 text-xs rounded-lg border border-sl-border bg-sl-canvas text-sl-heading"
-            >
-              <option value="ALL">{isEn ? 'All Positions' : 'Alle Positionen'}</option>
-              {availablePositions.map((pos) => (
-                <option key={pos} value={pos}>
-                  {pos}
-                </option>
-              ))}
-            </select>
+            {availablePositions.length > 0 && (
+              <select
+                value={positionFilter}
+                onChange={(e) => setPositionFilter(e.target.value)}
+                className="min-h-[38px] px-3 py-2 text-xs rounded-lg border border-sl-border bg-sl-canvas text-sl-heading"
+              >
+                <option value="ALL">{isEn ? 'All Positions' : 'Alle Positionen'}</option>
+                {availablePositions.map((pos) => (
+                  <option key={pos} value={pos}>
+                    {pos}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
         </div>
 
@@ -218,7 +239,7 @@ export function LiveCheckInView({
         </div>
       ) : filteredParticipants.length === 0 ? (
         <div className="rounded-xl border border-sl-border bg-sl-surface p-8 text-center text-xs text-sl-muted">
-          {isEn ? 'No invited players for this filter.' : 'Keine eingeladenen Spieler für diesen Filter.'}
+          {isEn ? 'No invited members for this filter.' : 'Keine eingeladenen Mitglieder für diesen Filter.'}
         </div>
       ) : (
         <ul className="space-y-2.5">
@@ -227,6 +248,9 @@ export function LiveCheckInView({
             const actual = checkin?.actualStatus ?? null;
             const hasDeviation =
               actual !== null && response !== null && actual !== response.status;
+            const groupPosText = [member.groups.join(', '), member.position]
+              .filter(Boolean)
+              .join(' · ');
 
             return (
               <li
@@ -251,9 +275,7 @@ export function LiveCheckInView({
                     )}
                   </div>
                   <div className="text-xs text-sl-muted">
-                    {member.units.join(', ')}
-                    {member.position ? ` · ${member.position}` : ''}
-                    {' · '}
+                    {groupPosText ? `${groupPosText} · ` : ''}
                     <span>
                       Soll:{' '}
                       {sollMeta ? (
@@ -276,7 +298,7 @@ export function LiveCheckInView({
                       <button
                         key={btn.status}
                         type="button"
-                        disabled={busyUserUuid === member.userUuid}
+                        disabled={isReadOnly || busyUserUuid === member.userUuid}
                         onClick={() => handleTap(member.userUuid, btn.status)}
                         className={`min-h-[52px] px-2.5 py-2 rounded-lg border text-[11px] font-medium flex flex-col items-center justify-center gap-1 whitespace-nowrap transition-colors duration-150 disabled:opacity-45 ${
                           active ? btn.activeCls : btn.idleCls

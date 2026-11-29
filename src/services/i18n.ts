@@ -1,14 +1,16 @@
-import type { SprachWoerterbuecher } from '@sidelineos/plugin-sdk';
-import { uebersetzeSchluessel } from '@sidelineos/plugin-sdk';
+export type AttendanceDictionary = {
+  de: Record<string, string>;
+  en: Record<string, string>;
+};
 
-export const ATTENDANCE_DICTIONARY: SprachWoerterbuecher = {
+export const ATTENDANCE_DICTIONARY: AttendanceDictionary = {
   de: {
     tabOverview: 'Übersicht',
     tabCalendar: 'Kalender',
     tabAbsences: 'Abwesenheiten',
     tabCheckIn: 'Live-Check-In',
     tabStats: 'Statistiken',
-    tabEditor: 'Termin erstellen',
+    tabEditor: 'Neuer Termin',
     ctaNewEvent: 'Neuer Termin',
     statusPresent: 'Anwesend',
     statusInactive: 'Inaktiv',
@@ -22,6 +24,8 @@ export const ATTENDANCE_DICTIONARY: SprachWoerterbuecher = {
     notInvitedNotice: 'Nicht eingeladen · Nur Ansicht',
     cutoffLockedNotice: 'Rückmeldefrist abgelaufen',
     autoAbsenceBadge: 'Automatisch durch Abwesenheit',
+    readOnlyBanner: 'Dieses Team ist archiviert (Nur-Lese-Modus). Änderungen sind deaktiviert, bestehende Daten und Downloads bleiben verfügbar.',
+    noTeamSelected: 'Bitte wähle zuerst ein Team in der Seitenleiste aus.',
     loadingText: 'Daten werden geladen…',
     noEventsTitle: 'Noch keine Termine in dieser Saison',
     noEventsHint: 'Erstelle den ersten Trainings- oder Meeting-Termin für dein Team.',
@@ -32,7 +36,7 @@ export const ATTENDANCE_DICTIONARY: SprachWoerterbuecher = {
     tabAbsences: 'Absences',
     tabCheckIn: 'Live Check-In',
     tabStats: 'Statistics',
-    tabEditor: 'Create Event',
+    tabEditor: 'New Event',
     ctaNewEvent: 'New Event',
     statusPresent: 'Present',
     statusInactive: 'Inactive',
@@ -46,6 +50,8 @@ export const ATTENDANCE_DICTIONARY: SprachWoerterbuecher = {
     notInvitedNotice: 'Not invited · Read only',
     cutoffLockedNotice: 'Response deadline passed',
     autoAbsenceBadge: 'Auto-set via absence',
+    readOnlyBanner: 'This team is archived (read-only mode). Modifications are disabled, while existing records and downloads remain available.',
+    noTeamSelected: 'Please select a team in the sidebar first.',
     loadingText: 'Loading attendance data…',
     noEventsTitle: 'No events scheduled for this season',
     noEventsHint: 'Create the first practice or meeting event for your team.',
@@ -53,5 +59,6 @@ export const ATTENDANCE_DICTIONARY: SprachWoerterbuecher = {
 };
 
 export function tAttendance(locale: string | undefined, key: string): string {
-  return uebersetzeSchluessel(ATTENDANCE_DICTIONARY, locale, key);
+  const lang: 'de' | 'en' = locale === 'en' ? 'en' : 'de';
+  return ATTENDANCE_DICTIONARY[lang][key] ?? ATTENDANCE_DICTIONARY.de[key] ?? key;
 }

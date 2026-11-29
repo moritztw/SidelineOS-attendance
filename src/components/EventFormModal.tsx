@@ -1,15 +1,21 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Minimize2, PanelTop, Plus, Trash2, X } from 'lucide-react';
-import type { SpielerUnit, TeamRolle } from '@sidelineos/plugin-sdk';
+import type { TeamRolle } from '@sidelineos/plugin-sdk';
 import type { SaveEventPayload } from '../api/attendanceApi.ts';
-import { collectAvailablePositions, resolveInvitedUserUuids } from '../services/targeting.ts';
+import {
+  collectAvailableGroups,
+  collectAvailablePositions,
+  resolveInvitedUserUuids,
+} from '../services/targeting.ts';
 import type {
   AttendanceEvent,
+  AttendanceGroup,
   EventCategory,
   RecurrenceKind,
   RosterMember,
 } from '../types.ts';
+import { formatRoleLabel } from './StatusControls.tsx';
 
 function toLocalDateTimeInput(iso?: string): string {
   const date = iso ? new Date(iso) : new Date(Date.now() + 24 * 3600_000);
@@ -29,7 +35,7 @@ export interface EventFormDraft {
   useCutoffOverride: boolean;
   cutoffHours: string;
   targetAll: boolean;
-  targetUnits: SpielerUnit[];
+  targetGroups: string[];
   targetPositions: string[];
   targetRoles: TeamRolle[];
   targetUserUuids: string[];
@@ -63,7 +69,7 @@ export function createEventFormDraft(
       ? String(Math.round(((editingEvent?.cutoffMinutesOverride ?? 0) / 60) * 10) / 10)
       : String(Math.round((defaultCutoffMinutes / 60) * 10) / 10),
     targetAll: editingEvent ? editingEvent.targetAll : true,
-    targetUnits: editingEvent?.targetUnits ?? [],
+    targetGroups: editingEvent?.targetGroups ?? [],
     targetPositions: editingEvent?.targetPositions ?? [],
     targetRoles: editingEvent?.targetRoles ?? [],
     targetUserUuids: editingEvent?.targetUserUuids ?? [],
@@ -77,15 +83,24 @@ function EventFormFields({
   draft,
   onDraftChange,
   roster,
+  groups,
+  userGroups,
   locale = 'de',
 }: {
   draft: EventFormDraft;
   onDraftChange: (next: EventFormDraft) => void;
   roster: RosterMember[];
+  groups: AttendanceGroup[];
+  userGroups: string[];
   locale?: string;
 }) {
   const isEn = locale.startsWith('en');
+  const availableGroups = useMemo(
+    () => collectAvailableGroups(roster, groups, userGroups),
+    [roster, groups, userGroups]
+  );
   const availablePositions = useMemo(() => collectAvailablePositions(roster), [roster]);
+  const [customGroup, setCustomGroup] = useState('');
   const [linkTitle, setLinkTitle] = useState('');
   const [linkUrl, setLinkUrl] = useState('');
 
@@ -94,7 +109,7 @@ function EventFormFields({
   const previewInvitedCount = useMemo(() => {
     return resolveInvitedUserUuids(roster, {
       targetAll: draft.targetAll,
-      targetUnits: draft.targetUnits,
+      targetGroups: draft.targetGroups,
       targetPositions: draft.targetPositions,
       targetRoles: draft.targetRoles,
       targetUserUuids: draft.targetUserUuids,
@@ -102,21 +117,29 @@ function EventFormFields({
   }, [
     roster,
     draft.targetAll,
-    draft.targetUnits,
+    draft.targetGroups,
     draft.targetPositions,
     draft.targetRoles,
     draft.targetUserUuids,
   ]);
 
-  function toggleArrayField<K extends 'targetUnits' | 'targetPositions' | 'targetRoles' | 'targetUserUuids'>(
-    key: K,
-    value: EventFormDraft[K][number]
-  ) {
+  function toggleArrayField<
+    K extends 'targetGroups' | 'targetPositions' | 'targetRoles' | 'targetUserUuids',
+  >(key: K, value: EventFormDraft[K][number]) {
     const current = draft[key] as Array<EventFormDraft[K][number]>;
     const updated = current.includes(value)
       ? current.filter((item) => item !== value)
       : [...current, value];
     onDraftChange({ ...draft, [key]: updated });
+  }
+
+  function handleAddCustomGroup() {
+    const trimmed = customGroup.trim();
+    if (!trimmed) return;
+    if (!draft.targetGroups.includes(trimmed)) {
+      onDraftChange({ ...draft, targetGroups: [...draft.targetGroups, trimmed] });
+    }
+    setCustomGroup('');
   }
 
   function handleAddInitialLink() {
@@ -129,6 +152,14 @@ function EventFormFields({
     setLinkUrl('');
   }
 
+  const allDisplayedGroups = useMemo(() => {
+    const seen = new Set(availableGroups.map((g) => g.label.toLowerCase()));
+    const extra = draft.targetGroups
+      .filter((g) => !seen.has(g.toLowerCase()))
+      .map((g) => ({ key: g.toLowerCase(), label: g }));
+    return [...availableGroups, ...extra];
+  }, [availableGroups, draft.targetGroups]);
+
   return (
     <div className="space-y-5">
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -140,9 +171,7 @@ function EventFormFields({
             value={draft.title}
             onChange={(e) => onDraftChange({ ...draft, title: e.target.value })}
             placeholder={
-              isEn
-                ? 'e.g. Defense Positional Meeting'
-                : 'z. B. Team-Training / Defense Meeting'
+              isEn ? 'e.g. Team Practice / Group Meeting' : 'z. B. Team-Training / Gruppen-Meeting'
             }
             className="w-full px-3 py-2 text-sm rounded-lg border border-sl-border bg-sl-canvas text-sl-heading placeholder:text-sl-subtle focus:outline-none focus:border-sl-accent"
           />
@@ -209,7 +238,9 @@ function EventFormFields({
             rows={2}
             value={draft.description}
             onChange={(e) => onDraftChange({ ...draft, description: e.target.value })}
-            placeholder={isEn ? 'Full pads, bring playbook...' : 'Ausrüstung, Treffpunkt, Ablauf…'}
+            placeholder={
+              isEn ? 'Equipment, meeting point, agenda…' : 'Ausrüstung, Treffpunkt, Ablauf…'
+            }
             className="w-full px-3 py-2 text-sm rounded-lg border border-sl-border bg-sl-canvas text-sl-heading placeholder:text-sl-subtle focus:outline-none focus:border-sl-accent"
           />
         </div>
@@ -248,7 +279,7 @@ function EventFormFields({
         </div>
       )}
 
-      {/* Zielgruppen-Einladung über Core-Units, spezifische Positionen, Rollen & Einzelnutzer */}
+      {/* Zielgruppen-Einladung über dynamische Gruppen, optionale Positionen, Rollen & Einzelnutzer */}
       <div className="pt-3 border-t border-sl-border space-y-3">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-medium text-sl-primary">
@@ -274,57 +305,81 @@ function EventFormFields({
         {!draft.targetAll && (
           <div className="space-y-3 rounded-lg border border-sl-border bg-sl-canvas p-3.5">
             <div className="space-y-1.5">
-              <span className="text-xs text-sl-muted">Core-Units</span>
-              <div className="flex flex-wrap gap-1.5">
-                {(['OFFENSE', 'DEFENSE', 'SPECIAL_TEAMS'] as SpielerUnit[]).map((unit) => {
-                  const active = draft.targetUnits.includes(unit);
-                  return (
-                    <button
-                      key={unit}
-                      type="button"
-                      onClick={() => toggleArrayField('targetUnits', unit)}
-                      className={`px-2.5 py-1.5 rounded-md border text-xs font-medium whitespace-nowrap ${
-                        active
-                          ? 'bg-sl-accent border-sl-accent text-sl-accent-contrast'
-                          : 'border-sl-border bg-sl-surface text-sl-primary hover:border-sl-border-strong'
-                      }`}
-                    >
-                      {unit}
-                    </button>
-                  );
-                })}
+              <span className="text-xs text-sl-muted">{isEn ? 'Groups' : 'Gruppen'}</span>
+              {allDisplayedGroups.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {allDisplayedGroups.map((group) => {
+                    const active = draft.targetGroups.some(
+                      (g) => g.toLowerCase() === group.label.toLowerCase()
+                    );
+                    return (
+                      <button
+                        key={group.key}
+                        type="button"
+                        onClick={() => toggleArrayField('targetGroups', group.label)}
+                        className={`px-2.5 py-1.5 rounded-md border text-xs font-medium whitespace-nowrap ${
+                          active
+                            ? 'bg-sl-accent border-sl-accent text-sl-accent-contrast'
+                            : 'border-sl-border bg-sl-surface text-sl-primary hover:border-sl-border-strong'
+                        }`}
+                      >
+                        {group.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <div className="flex items-center gap-2 pt-1">
+                <input
+                  type="text"
+                  value={customGroup}
+                  onChange={(e) => setCustomGroup(e.target.value)}
+                  placeholder={
+                    isEn ? 'Add custom group tag…' : 'Weitere Gruppe eingeben (z. B. Jugend, Torwart)…'
+                  }
+                  className="flex-1 px-2.5 py-1.5 text-xs rounded-md border border-sl-border bg-sl-surface text-sl-heading placeholder:text-sl-subtle"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddCustomGroup}
+                  className="px-2.5 py-1.5 rounded-md border border-sl-border bg-sl-elevated hover:border-sl-border-strong text-xs text-sl-heading whitespace-nowrap"
+                >
+                  {isEn ? 'Add' : 'Hinzufügen'}
+                </button>
               </div>
             </div>
 
-            <div className="space-y-1.5">
-              <span className="text-xs text-sl-muted">
-                {isEn ? 'Specific Positions' : 'Spezifische Positionen'}
-              </span>
-              <div className="flex flex-wrap gap-1.5">
-                {availablePositions.map((pos) => {
-                  const active = draft.targetPositions.includes(pos);
-                  return (
-                    <button
-                      key={pos}
-                      type="button"
-                      onClick={() => toggleArrayField('targetPositions', pos)}
-                      className={`px-2 py-1 rounded-md border text-xs font-mono whitespace-nowrap ${
-                        active
-                          ? 'bg-sl-accent border-sl-accent text-sl-accent-contrast'
-                          : 'border-sl-border bg-sl-surface text-sl-primary hover:border-sl-border-strong'
-                      }`}
-                    >
-                      {pos}
-                    </button>
-                  );
-                })}
+            {availablePositions.length > 0 && (
+              <div className="space-y-1.5">
+                <span className="text-xs text-sl-muted">
+                  {isEn ? 'Specific Positions' : 'Spezifische Positionen'}
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {availablePositions.map((pos) => {
+                    const active = draft.targetPositions.includes(pos);
+                    return (
+                      <button
+                        key={pos}
+                        type="button"
+                        onClick={() => toggleArrayField('targetPositions', pos)}
+                        className={`px-2 py-1 rounded-md border text-xs font-mono whitespace-nowrap ${
+                          active
+                            ? 'bg-sl-accent border-sl-accent text-sl-accent-contrast'
+                            : 'border-sl-border bg-sl-surface text-sl-primary hover:border-sl-border-strong'
+                        }`}
+                      >
+                        {pos}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
+            )}
 
             <div className="space-y-1.5">
               <span className="text-xs text-sl-muted">{isEn ? 'Roles' : 'Team-Rollen'}</span>
               <div className="flex flex-wrap gap-1.5">
-                {(['TEAM_ADMIN', 'COACH', 'PLAYER'] as TeamRolle[]).map((r) => {
+                {(['TEAM_ADMIN', 'STAFF', 'MEMBER'] as TeamRolle[]).map((r) => {
                   const active = draft.targetRoles.includes(r);
                   return (
                     <button
@@ -337,7 +392,7 @@ function EventFormFields({
                           : 'border-sl-border bg-sl-surface text-sl-primary hover:border-sl-border-strong'
                       }`}
                     >
-                      {r}
+                      {formatRoleLabel(r, locale)}
                     </button>
                   );
                 })}
@@ -349,11 +404,11 @@ function EventFormFields({
                 <span className="text-xs text-sl-muted">
                   {isEn
                     ? 'Individual Members (optional)'
-                    : 'Einzelpersonen (optional, z. B. Captains)'}
+                    : 'Einzelpersonen (optional)'}
                 </span>
                 <div className="max-h-36 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5 pr-1">
                   {roster
-                    .filter((m) => m.status === 'AKTIV')
+                    .filter((m) => m.status === 'ACTIVE')
                     .map((m) => (
                       <label
                         key={m.userUuid}
@@ -486,7 +541,11 @@ function buildSavePayload(
 
   const startDate = new Date(draft.startsAtLocal);
   const endDate = new Date(draft.endsAtLocal);
-  if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime()) || endDate <= startDate) {
+  if (
+    Number.isNaN(startDate.getTime()) ||
+    Number.isNaN(endDate.getTime()) ||
+    endDate <= startDate
+  ) {
     return {
       error: isEn
         ? 'End time must be after start time.'
@@ -513,7 +572,7 @@ function buildSavePayload(
       endsAt: endDate.toISOString(),
       cutoffMinutesOverride,
       targetAll: draft.targetAll,
-      targetUnits: draft.targetUnits,
+      targetGroups: draft.targetGroups,
       targetPositions: draft.targetPositions,
       targetRoles: draft.targetRoles,
       targetUserUuids: draft.targetUserUuids,
@@ -533,6 +592,8 @@ export function EventFormModal({
   draft,
   onDraftChange,
   roster,
+  groups,
+  userGroups,
   locale = 'de',
   onClose,
   onPopOutToTab,
@@ -542,6 +603,8 @@ export function EventFormModal({
   draft: EventFormDraft;
   onDraftChange: (next: EventFormDraft) => void;
   roster: RosterMember[];
+  groups: AttendanceGroup[];
+  userGroups: string[];
   locale?: string;
   onClose: () => void;
   onPopOutToTab: () => void;
@@ -625,6 +688,8 @@ export function EventFormModal({
               draft={draft}
               onDraftChange={onDraftChange}
               roster={roster}
+              groups={groups}
+              userGroups={userGroups}
               locale={locale}
             />
             {error && <p className="text-xs text-sl-danger-text">{error}</p>}
@@ -672,6 +737,9 @@ export function EventFormTabView({
   draft,
   onDraftChange,
   roster,
+  groups,
+  userGroups,
+  isReadOnly = false,
   locale = 'de',
   onCancel,
   onPopInOverlay,
@@ -681,6 +749,9 @@ export function EventFormTabView({
   draft: EventFormDraft;
   onDraftChange: (next: EventFormDraft) => void;
   roster: RosterMember[];
+  groups: AttendanceGroup[];
+  userGroups: string[];
+  isReadOnly?: boolean;
   locale?: string;
   onCancel: () => void;
   onPopInOverlay: () => void;
@@ -690,6 +761,21 @@ export function EventFormTabView({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const isEditing = draft.editingEventId !== null;
+
+  if (isReadOnly) {
+    return (
+      <section className="rounded-xl border border-sl-border bg-sl-surface p-8 text-center space-y-2">
+        <h2 className="text-base font-semibold text-sl-heading">
+          {isEn ? 'Team is archived' : 'Team ist archiviert'}
+        </h2>
+        <p className="text-xs text-sl-muted">
+          {isEn
+            ? 'Creating or editing events is disabled in read-only mode.'
+            : 'Das Anlegen oder Bearbeiten von Terminen ist im Nur-Lese-Modus deaktiviert.'}
+        </p>
+      </section>
+    );
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -738,6 +824,8 @@ export function EventFormTabView({
         draft={draft}
         onDraftChange={onDraftChange}
         roster={roster}
+        groups={groups}
+        userGroups={userGroups}
         locale={locale}
       />
 

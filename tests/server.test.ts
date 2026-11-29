@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type {
+  ClubRolle,
   NotificationPayload,
   PluginBackendKontext,
   PluginDbScope,
+  PluginStorageScope,
   TeamRolle,
+  TeamStatus,
 } from '@sidelineos/plugin-sdk';
 import backendPlugin, { dispatchDueReminders } from '../src/server.ts';
 
@@ -13,6 +16,8 @@ function createMockDb(): PluginDbScope {
     teamSettings: new Map<string, Record<string, unknown>>(),
     userSettings: new Map<string, Record<string, unknown>>(),
     roster: new Map<string, Record<string, unknown>>(),
+    groups: new Map<string, Record<string, unknown>>(),
+    seasons: new Map<string, Record<string, unknown>>(),
     series: new Map<string, Record<string, unknown>>(),
     events: new Map<string, Record<string, unknown>>(),
     responses: new Map<string, Record<string, unknown>>(),
@@ -30,6 +35,7 @@ function createMockDb(): PluginDbScope {
       // Roster Cache
       if (s.startsWith('INSERT INTO mod_attendance_roster_cache')) {
         const key = `${params[0]}::${params[1]}`;
+        const isCallerUpsert = params.length === 8;
         tables.roster.set(key, {
           team_id: params[0],
           user_uuid: params[1],
@@ -39,13 +45,70 @@ function createMockDb(): PluginDbScope {
           units_json: JSON.parse(String(params[5])),
           position: params[6],
           trikot_nummer: params[7],
-          status: params[8],
+          status: isCallerUpsert ? 'ACTIVE' : params[8],
         });
         return { rows: [] as T[], rowCount: 1 };
       }
       if (s.startsWith('SELECT * FROM mod_attendance_roster_cache WHERE team_id = $1')) {
         const rows = Array.from(tables.roster.values()).filter((r) => r.team_id === params[0]);
         return { rows: rows as T[], rowCount: rows.length };
+      }
+
+      // Groups
+      if (s.startsWith('SELECT * FROM mod_attendance_groups WHERE team_id = $1')) {
+        const rows = Array.from(tables.groups.values()).filter((r) => r.team_id === params[0]);
+        return { rows: rows as T[], rowCount: rows.length };
+      }
+      if (s.startsWith('INSERT INTO mod_attendance_groups')) {
+        const key = `${params[0]}::${params[1]}`;
+        tables.groups.set(key, {
+          team_id: params[0],
+          slug: params[1],
+          label: params[2],
+          created_at: new Date().toISOString(),
+        });
+        return { rows: [] as T[], rowCount: 1 };
+      }
+      if (s.startsWith('DELETE FROM mod_attendance_groups WHERE team_id = $1 AND slug = $2')) {
+        const deleted = tables.groups.delete(`${params[0]}::${params[1]}`);
+        return { rows: [] as T[], rowCount: deleted ? 1 : 0 };
+      }
+
+      // Seasons
+      if (s.startsWith('SELECT * FROM mod_attendance_seasons WHERE team_id = $1')) {
+        const rows = Array.from(tables.seasons.values()).filter((r) => r.team_id === params[0]);
+        return { rows: rows as T[], rowCount: rows.length };
+      }
+      if (s.startsWith('SELECT season_key FROM mod_attendance_seasons WHERE team_id = $1 AND season_key = $2')) {
+        const row = tables.seasons.get(`${params[0]}::${params[1]}`);
+        return { rows: (row ? [row] : []) as T[], rowCount: row ? 1 : 0 };
+      }
+      if (s.startsWith('UPDATE mod_attendance_seasons SET is_active = FALSE WHERE team_id = $1')) {
+        for (const row of tables.seasons.values()) {
+          if (row.team_id === params[0]) row.is_active = false;
+        }
+        return { rows: [] as T[], rowCount: 1 };
+      }
+      if (s.startsWith('UPDATE mod_attendance_seasons SET is_active = TRUE WHERE team_id = $1 AND season_key = $2')) {
+        const row = tables.seasons.get(`${params[0]}::${params[1]}`);
+        if (row) row.is_active = true;
+        return { rows: [] as T[], rowCount: row ? 1 : 0 };
+      }
+      if (s.startsWith('INSERT INTO mod_attendance_seasons')) {
+        const key = `${params[0]}::${params[1]}`;
+        const existing = tables.seasons.get(key);
+        if (s.includes('DO NOTHING') && existing) {
+          return { rows: [] as T[], rowCount: 0 };
+        }
+        const isActive = params.length >= 4 ? Boolean(params[3]) : true;
+        tables.seasons.set(key, {
+          team_id: params[0],
+          season_key: params[1],
+          label: params[2],
+          is_active: existing ? (isActive || Boolean(existing.is_active)) : isActive,
+          created_at: new Date().toISOString(),
+        });
+        return { rows: [] as T[], rowCount: 1 };
       }
 
       // Team Settings
@@ -111,17 +174,13 @@ function createMockDb(): PluginDbScope {
         });
         return { rows: [] as T[], rowCount: 1 };
       }
-      if (s.startsWith('SELECT * FROM mod_attendance_events WHERE id = $1 AND team_id = $2')) {
-        const row = tables.events.get(String(params[0]));
-        const matched = row && row.team_id === params[1] ? [row] : [];
-        return { rows: matched as T[], rowCount: matched.length };
-      }
-      if (s.startsWith('SELECT invited_user_uuids_json FROM mod_attendance_events WHERE id = $1')) {
-        const row = tables.events.get(String(params[0]));
-        const matched = row && row.team_id === params[1] ? [row] : [];
-        return { rows: matched as T[], rowCount: matched.length };
-      }
-      if (s.startsWith('SELECT created_by FROM mod_attendance_events WHERE id = $1')) {
+      if (
+        s.startsWith('SELECT * FROM mod_attendance_events WHERE id = $1 AND team_id = $2') ||
+        s.startsWith('SELECT id FROM mod_attendance_events WHERE id = $1 AND team_id = $2') ||
+        s.startsWith('SELECT invited_user_uuids_json FROM mod_attendance_events WHERE id = $1') ||
+        s.startsWith('SELECT created_by FROM mod_attendance_events WHERE id = $1') ||
+        s.startsWith('SELECT series_id FROM mod_attendance_events WHERE id = $1')
+      ) {
         const row = tables.events.get(String(params[0]));
         const matched = row && row.team_id === params[1] ? [row] : [];
         return { rows: matched as T[], rowCount: matched.length };
@@ -213,6 +272,14 @@ function createMockDb(): PluginDbScope {
       if (s.startsWith('SELECT event_id, COUNT(*)::int AS cnt FROM mod_attendance_event_attachments')) {
         return { rows: [] as T[], rowCount: 0 };
       }
+      if (
+        s.startsWith('SELECT * FROM mod_attendance_event_attachments WHERE id = $1 AND event_id = $2 AND team_id = $3') ||
+        s.startsWith('SELECT storage_key, file_size_bytes FROM mod_attendance_event_attachments WHERE id = $1')
+      ) {
+        const row = tables.attachments.get(String(params[0]));
+        const matched = row && row.event_id === params[1] && row.team_id === params[2] ? [row] : [];
+        return { rows: matched as T[], rowCount: matched.length };
+      }
       if (s.startsWith('SELECT * FROM mod_attendance_event_attachments')) {
         const rows = Array.from(tables.attachments.values()).filter(
           (r) => r.event_id === params[0] && r.team_id === params[1]
@@ -220,24 +287,33 @@ function createMockDb(): PluginDbScope {
         return { rows: rows as T[], rowCount: rows.length };
       }
       if (s.startsWith('INSERT INTO mod_attendance_event_attachments')) {
+        const hasStorageCols = params.length === 11;
         tables.attachments.set(String(params[0]), {
           id: params[0],
           event_id: params[1],
           team_id: params[2],
-          kind: params[3],
-          title: params[4],
-          url: params[5],
-          core_attachment_id: params[6],
-          mime_type: params[7],
-          created_by: params[8],
+          kind: hasStorageCols ? params[3] : 'LINK',
+          title: hasStorageCols ? params[4] : params[3],
+          url: hasStorageCols ? params[5] : params[4],
+          core_attachment_id: hasStorageCols ? params[6] : null,
+          storage_key: hasStorageCols ? params[7] : null,
+          file_size_bytes: hasStorageCols ? params[8] : null,
+          mime_type: hasStorageCols ? params[9] : null,
+          created_by: hasStorageCols ? params[10] : params[5],
           created_at: new Date().toISOString(),
         });
         return { rows: [] as T[], rowCount: 1 };
       }
+      if (s.startsWith('DELETE FROM mod_attendance_event_attachments WHERE id = $1')) {
+        const deleted = tables.attachments.delete(String(params[0]));
+        return { rows: [] as T[], rowCount: deleted ? 1 : 0 };
+      }
 
       // Checkins
       if (s.startsWith('SELECT * FROM mod_attendance_checkins')) {
-        const rows = Array.from(tables.checkins.values()).filter((r) => r.team_id === params[0] || r.event_id === params[0]);
+        const rows = Array.from(tables.checkins.values()).filter(
+          (r) => r.team_id === params[0] || r.event_id === params[0]
+        );
         return { rows: rows as T[], rowCount: rows.length };
       }
       if (s.startsWith('INSERT INTO mod_attendance_checkins')) {
@@ -273,41 +349,137 @@ function createMockDb(): PluginDbScope {
   };
 }
 
+interface MockStorageLog {
+  uploads: Array<{ objectPath: string; contentType?: string; fileSizeBytes?: number }>;
+  downloads: string[];
+  deletes: Array<{ objectPath: string; estimatedBytes?: number }>;
+}
+
+function createMockStorage(
+  log: MockStorageLog,
+  options: { quotaExceeded?: boolean } = {}
+): PluginStorageScope {
+  return {
+    prefix: 'clubs/club-1/teams/team-1/plugins/attendance/',
+    async getSignedUploadUrl(params) {
+      if (options.quotaExceeded) {
+        const err = new Error('Speicherlimit erreicht.') as Error & {
+          statusCode: number;
+          code: string;
+        };
+        err.statusCode = 413;
+        err.code = 'STORAGE_QUOTA_EXCEEDED';
+        throw err;
+      }
+      log.uploads.push({
+        objectPath: params.objectPath,
+        contentType: params.contentType,
+        fileSizeBytes: params.fileSizeBytes,
+      });
+      return {
+        url: `https://storage.local/upload/${encodeURIComponent(params.objectPath)}`,
+        key: `clubs/club-1/teams/team-1/plugins/attendance/${params.objectPath}`,
+        expiresIn: 900,
+      };
+    },
+    async getSignedDownloadUrl(params) {
+      log.downloads.push(params.objectPath);
+      return {
+        url: `https://storage.local/download/${encodeURIComponent(params.objectPath)}`,
+        key: `clubs/club-1/teams/team-1/plugins/attendance/${params.objectPath}`,
+        expiresIn: 300,
+      };
+    },
+    async initiateMultipartUpload(params) {
+      return { uploadId: 'up-1', key: params.objectPath, maxFileSizeBytes: 100_000_000 };
+    },
+    async getSignedMultipartPartUrl(params) {
+      return { url: 'https://storage.local/part', key: params.objectPath, partNumber: params.partNumber, expiresIn: 300 };
+    },
+    async completeMultipartUpload(params) {
+      return { key: params.objectPath };
+    },
+    async abortMultipartUpload() {},
+    async deleteObject(objectPath, estimatedBytes) {
+      log.deletes.push({ objectPath, estimatedBytes });
+    },
+  };
+}
+
 function createCtx(
   db: PluginDbScope,
-  role: TeamRolle,
+  role: TeamRolle | null,
   userUuid: string,
-  notificationsSent: NotificationPayload[]
+  notificationsSent: NotificationPayload[],
+  options: {
+    clubRolle?: ClubRolle | null;
+    teamStatus?: TeamStatus;
+    isReadOnly?: boolean;
+    omitTeam?: boolean;
+    userGroups?: string[];
+    storage?: PluginStorageScope;
+  } = {}
 ): PluginBackendKontext {
+  const teamStatus = options.teamStatus ?? 'ACTIVE';
+  const isReadOnly = options.isReadOnly ?? teamStatus === 'ARCHIVED';
   return {
     pluginId: 'attendance',
     manifest: backendPlugin.manifest,
     db,
+    storage: options.storage,
     user: {
       uuid: userUuid,
       benutzername: userUuid,
       vollerName: userUuid,
       email: `${userUuid}@example.com`,
       istSysadmin: false,
+      preferredLocale: 'de',
+      metadata: {},
       erstelltAm: '2026-01-01T00:00:00.000Z',
-      customProfilWerte: {},
     },
     locale: 'de',
-    team: {
-      id: 'team-1',
+    club: {
+      id: 'club-1',
+      slug: 'munich-eagles',
       name: 'Munich Eagles',
-      kurzname: 'ME',
-      aktiveSaison: '2026',
-      saisons: ['2026'],
-      aktivierteModule: ['attendance'],
-      customProfilFelder: [],
+      speicher: {
+        nodeId: 'node-1',
+        quotaBytes: 5_000_000_000,
+        usedBytes: 100_000,
+        softLimitPercent: 80,
+        auslastungProzent: 0.002,
+        softLimitErreicht: false,
+        hardLimitErreicht: false,
+      },
+      metadata: {},
+      erstelltAm: '2026-01-01T00:00:00.000Z',
     },
-    teamRolle: role,
+    team: options.omitTeam
+      ? null
+      : {
+          id: 'team-1',
+          clubId: 'club-1',
+          slug: 'seniors',
+          name: 'Munich Eagles Seniors',
+          status: teamStatus,
+          akzentFarbe: '#f97316',
+          metadata: {},
+          erstelltAm: '2026-01-01T00:00:00.000Z',
+        },
+    isReadOnly,
+    clubRolle: options.clubRolle ?? 'CLUB_MEMBER',
+    effektiveTeamRolle: role,
+    userGroups: options.userGroups ?? [],
     hasPermission: (p) => backendPlugin.manifest.permissions.includes(p),
+    hasApprovedCapability: () => false,
     notifications: {
       async send(payload) {
         notificationsSent.push(payload);
-        return { notificationIds: ['n1'], recipientCount: payload.recipientUserUuids?.length ?? 0, channelResults: [] };
+        return {
+          notificationIds: ['n1'],
+          recipientCount: payload.recipientUserUuids?.length ?? 0,
+          channelResults: [],
+        };
       },
       async listChannels() {
         return [];
@@ -316,18 +488,23 @@ function createCtx(
   };
 }
 
-test('Backend-Integration: RBAC, Zielgruppen-Einladung, Privacy, Abwesenheit, Check-In & Reminder', async () => {
+test('Backend-Integration (SDK v2.0): RBAC, dynamische Gruppen, Privacy, Anhänge, Check-In & Reminder', async () => {
   const db = createMockDb();
   const sent: NotificationPayload[] = [];
-  const adminCtx = createCtx(db, 'TEAM_ADMIN', 'u-admin', sent);
-  const qbCtx = createCtx(db, 'PLAYER', 'u-qb', sent);
-  const lbCtx = createCtx(db, 'PLAYER', 'u-lb', sent);
+  const storageLog: MockStorageLog = { uploads: [], downloads: [], deletes: [] };
+  const storage = createMockStorage(storageLog);
 
-  // Roster synchronisieren
+  const adminCtx = createCtx(db, 'TEAM_ADMIN', 'u-admin', sent, { storage });
+  const staffCtx = createCtx(db, 'STAFF', 'u-staff', sent, { storage });
+  const qbCtx = createCtx(db, 'MEMBER', 'u-qb', sent, { storage, userGroups: ['offense'] });
+  const lbCtx = createCtx(db, 'MEMBER', 'u-lb', sent, { storage, userGroups: ['defense'] });
+
+  // Roster synchronisieren (SDK v2.0 Rollen & Gruppen)
   const syncRes = await backendPlugin.handleRequest!(
     {
       method: 'POST',
       path: '/roster-sync',
+      scope: 'team',
       params: {},
       query: {},
       body: {
@@ -337,30 +514,30 @@ test('Backend-Integration: RBAC, Zielgruppen-Einladung, Privacy, Abwesenheit, Ch
             vollerName: 'Admin',
             benutzername: 'admin',
             rolle: 'TEAM_ADMIN',
-            units: ['OFFENSE'],
+            groups: ['offense'],
             position: 'HC',
             trikotNummer: '',
-            status: 'AKTIV',
+            status: 'ACTIVE',
           },
           {
             userUuid: 'u-qb',
             vollerName: 'QB One',
             benutzername: 'qb1',
-            rolle: 'PLAYER',
-            units: ['OFFENSE'],
+            rolle: 'MEMBER',
+            groups: ['offense'],
             position: 'QB',
             trikotNummer: '12',
-            status: 'AKTIV',
+            status: 'ACTIVE',
           },
           {
             userUuid: 'u-lb',
             vollerName: 'LB Fifty',
             benutzername: 'lb50',
-            rolle: 'PLAYER',
-            units: ['DEFENSE'],
+            rolle: 'MEMBER',
+            groups: ['defense'],
             position: 'OLB',
             trikotNummer: '50',
-            status: 'AKTIV',
+            status: 'ACTIVE',
           },
         ],
       },
@@ -369,11 +546,12 @@ test('Backend-Integration: RBAC, Zielgruppen-Einladung, Privacy, Abwesenheit, Ch
   );
   assert.equal(syncRes.status, 200);
 
-  // Spieler darf keine Termine anlegen
+  // MEMBER darf keine Termine anlegen
   const forbiddenCreate = await backendPlugin.handleRequest!(
     {
       method: 'POST',
       path: '/events',
+      scope: 'team',
       params: {},
       query: {},
       body: {
@@ -391,6 +569,7 @@ test('Backend-Integration: RBAC, Zielgruppen-Einladung, Privacy, Abwesenheit, Ch
     {
       method: 'PUT',
       path: '/settings',
+      scope: 'team',
       params: {},
       query: {},
       body: {
@@ -412,6 +591,7 @@ test('Backend-Integration: RBAC, Zielgruppen-Einladung, Privacy, Abwesenheit, Ch
     {
       method: 'POST',
       path: '/events',
+      scope: 'team',
       params: {},
       query: {},
       body: {
@@ -420,7 +600,7 @@ test('Backend-Integration: RBAC, Zielgruppen-Einladung, Privacy, Abwesenheit, Ch
         startsAt,
         endsAt,
         targetAll: false,
-        targetUnits: ['DEFENSE'],
+        targetGroups: ['defense'],
         targetPositions: [],
         targetRoles: [],
         targetUserUuids: [],
@@ -433,13 +613,13 @@ test('Backend-Integration: RBAC, Zielgruppen-Einladung, Privacy, Abwesenheit, Ch
 
   // u-qb sieht HIDDEN Termin nicht in /events und bekommt 403 auf /events/:id
   const qbList = await backendPlugin.handleRequest!(
-    { method: 'GET', path: '/events', params: {}, query: {}, body: {} },
+    { method: 'GET', path: '/events', scope: 'team', params: {}, query: {}, body: {} },
     qbCtx
   );
   assert.equal((qbList.body as { events: unknown[] }).events.length, 0);
 
   const qbDetail = await backendPlugin.handleRequest!(
-    { method: 'GET', path: `/events/${eventId}`, params: {}, query: {}, body: {} },
+    { method: 'GET', path: `/events/${eventId}`, scope: 'team', params: {}, query: {}, body: {} },
     qbCtx
   );
   assert.equal(qbDetail.status, 403);
@@ -449,6 +629,7 @@ test('Backend-Integration: RBAC, Zielgruppen-Einladung, Privacy, Abwesenheit, Ch
     {
       method: 'PUT',
       path: `/events/${eventId}/rsvp`,
+      scope: 'team',
       params: {},
       query: {},
       body: { status: 'INACTIVE', comment: 'Leichte Zerrung' },
@@ -457,37 +638,39 @@ test('Backend-Integration: RBAC, Zielgruppen-Einladung, Privacy, Abwesenheit, Ch
   );
   assert.equal(rsvpRes.status, 200);
 
-  // Spieler darf KEINE Links/Anhänge hinzufügen (auch nicht in Spieler-Vorschau des Erstellers)
-  const playerAttDenied = await backendPlugin.handleRequest!(
+  // MEMBER darf KEINE Links oder Datei-Uploads anlegen
+  const memberAttDenied = await backendPlugin.handleRequest!(
     {
       method: 'POST',
       path: `/events/${eventId}/attachments`,
+      scope: 'team',
       params: {},
       query: {},
-      body: { kind: 'LINK', title: 'Spieler-Link', url: 'https://example.com/player' },
+      body: { kind: 'LINK', title: 'Member-Link', url: 'https://example.com/member' },
     },
     lbCtx
   );
-  assert.equal(playerAttDenied.status, 403);
+  assert.equal(memberAttDenied.status, 403);
 
-  const creatorAsPlayerCtx = createCtx(db, 'PLAYER', 'u-admin', sent);
-  const creatorPlayerAttDenied = await backendPlugin.handleRequest!(
+  const memberPresignDenied = await backendPlugin.handleRequest!(
     {
       method: 'POST',
-      path: `/events/${eventId}/attachments`,
+      path: `/events/${eventId}/attachments/presign-upload`,
+      scope: 'team',
       params: {},
       query: {},
-      body: { kind: 'LINK', title: 'Preview-Link', url: 'https://example.com/preview' },
+      body: { fileName: 'playbook.pdf', contentType: 'application/pdf', fileSizeBytes: 2048 },
     },
-    creatorAsPlayerCtx
+    lbCtx
   );
-  assert.equal(creatorPlayerAttDenied.status, 403);
+  assert.equal(memberPresignDenied.status, 403);
 
   // Admin fügt Link-Anhang hinzu -> Notification enthält direkten Deep-Link zum Termin
   const attRes = await backendPlugin.handleRequest!(
     {
       method: 'POST',
       path: `/events/${eventId}/attachments`,
+      scope: 'team',
       params: {},
       query: {},
       body: { kind: 'LINK', title: 'Defense Film', url: 'https://example.com/film' },
@@ -500,38 +683,152 @@ test('Backend-Integration: RBAC, Zielgruppen-Einladung, Privacy, Abwesenheit, Ch
   assert.ok(attNotif);
   assert.equal(attNotif.linkPath, `/modules/attendance/overview?event=${encodeURIComponent(eventId)}`);
 
-  // Spieler darf Anhänge ebenfalls nicht löschen
-  const playerDeleteDenied = await backendPlugin.handleRequest!(
+  // MEMBER darf Anhänge ebenfalls nicht löschen
+  const memberDeleteDenied = await backendPlugin.handleRequest!(
     {
       method: 'DELETE',
       path: `/events/${eventId}/attachments/${attId}`,
+      scope: 'team',
       params: {},
       query: {},
       body: {},
     },
-    creatorAsPlayerCtx
+    lbCtx
   );
-  assert.equal(playerDeleteDenied.status, 403);
+  assert.equal(memberDeleteDenied.status, 403);
 
-  // Coach darf Links/Anhänge hinzufügen
-  const coachCtx = createCtx(db, 'COACH', 'u-coach', sent);
-  const coachAttRes = await backendPlugin.handleRequest!(
+  // STAFF darf Storage-Datei presignen, speichern, downloaden & löschen
+  const presignRes = await backendPlugin.handleRequest!(
+    {
+      method: 'POST',
+      path: `/events/${eventId}/attachments/presign-upload`,
+      scope: 'team',
+      params: {},
+      query: {},
+      body: { fileName: 'defense-plan.pdf', contentType: 'application/pdf', fileSizeBytes: 4096 },
+    },
+    staffCtx
+  );
+  assert.equal(presignRes.status, 200);
+  const { storageKey } = presignRes.body as { storageKey: string; uploadUrl: string };
+  assert.equal(storageLog.uploads.length, 1);
+  assert.equal(storageLog.uploads[0].fileSizeBytes, 4096);
+
+  const fileAttRes = await backendPlugin.handleRequest!(
     {
       method: 'POST',
       path: `/events/${eventId}/attachments`,
+      scope: 'team',
       params: {},
       query: {},
-      body: { kind: 'LINK', title: 'Coach Notes', url: 'https://example.com/notes' },
+      body: {
+        kind: 'STORAGE_FILE',
+        title: 'Defense Plan PDF',
+        storageKey,
+        fileSizeBytes: 4096,
+        mimeType: 'application/pdf',
+      },
     },
-    coachCtx
+    staffCtx
   );
-  assert.equal(coachAttRes.status, 201);
+  assert.equal(fileAttRes.status, 201);
+  const fileAttId = (fileAttRes.body as { attachment: { id: string } }).attachment.id;
 
-  // Live Check-In durch Coach/Admin
+  // Eingeladenes Mitglied darf Download-URL abrufen
+  const downloadRes = await backendPlugin.handleRequest!(
+    {
+      method: 'POST',
+      path: `/events/${eventId}/attachments/${fileAttId}/download-url`,
+      scope: 'team',
+      params: {},
+      query: {},
+      body: {},
+    },
+    lbCtx
+  );
+  assert.equal(downloadRes.status, 200);
+  assert.equal(storageLog.downloads.length, 1);
+
+  // Archiviertes Team: Schreibzugriffe 409, Downloads und Lesen bleiben 200!
+  const archivedAdminCtx = createCtx(db, 'TEAM_ADMIN', 'u-admin', sent, {
+    teamStatus: 'ARCHIVED',
+    isReadOnly: true,
+    storage,
+  });
+  const archivedCreate = await backendPlugin.handleRequest!(
+    {
+      method: 'POST',
+      path: '/events',
+      scope: 'team',
+      params: {},
+      query: {},
+      body: { title: 'Blocked', startsAt, endsAt },
+    },
+    archivedAdminCtx
+  );
+  assert.equal(archivedCreate.status, 409);
+  assert.equal((archivedCreate.body as { code: string }).code, 'TEAM_ARCHIVED_READ_ONLY');
+
+  const archivedBootstrap = await backendPlugin.handleRequest!(
+    { method: 'GET', path: '/bootstrap', scope: 'team', params: {}, query: {}, body: {} },
+    archivedAdminCtx
+  );
+  assert.equal(archivedBootstrap.status, 200);
+
+  const archivedDownload = await backendPlugin.handleRequest!(
+    {
+      method: 'POST',
+      path: `/events/${eventId}/attachments/${fileAttId}/download-url`,
+      scope: 'team',
+      params: {},
+      query: {},
+      body: {},
+    },
+    archivedAdminCtx
+  );
+  assert.equal(archivedDownload.status, 200);
+
+  // Löschen der Storage-Datei ruft ctx.storage.deleteObject mit geschätzter Größe auf
+  const delFileRes = await backendPlugin.handleRequest!(
+    {
+      method: 'DELETE',
+      path: `/events/${eventId}/attachments/${fileAttId}`,
+      scope: 'team',
+      params: {},
+      query: {},
+      body: {},
+    },
+    staffCtx
+  );
+  assert.equal(delFileRes.status, 200);
+  assert.equal(storageLog.deletes.length, 1);
+  assert.equal(storageLog.deletes[0].objectPath, storageKey);
+  assert.equal(storageLog.deletes[0].estimatedBytes, 4096);
+
+  // Storage-Quota überschritten -> HTTP 413 STORAGE_QUOTA_EXCEEDED
+  const quotaCtx = createCtx(db, 'STAFF', 'u-staff', sent, {
+    storage: createMockStorage(storageLog, { quotaExceeded: true }),
+  });
+  const quotaRes = await backendPlugin.handleRequest!(
+    {
+      method: 'POST',
+      path: `/events/${eventId}/attachments/presign-upload`,
+      scope: 'team',
+      params: {},
+      query: {},
+      body: { fileName: 'huge.mp4', contentType: 'video/mp4', fileSizeBytes: 999_999_999 },
+    },
+    quotaCtx
+  );
+  assert.equal(quotaRes.status, 413);
+  assert.equal((quotaRes.body as { code: string }).code, 'STORAGE_QUOTA_EXCEEDED');
+
+  // Live Check-In durch STAFF/TEAM_ADMIN
   const checkinRes = await backendPlugin.handleRequest!(
     {
       method: 'PUT',
       path: `/events/${eventId}/checkins`,
+      scope: 'team',
       params: {},
       query: {},
       body: { userUuid: 'u-lb', actualStatus: 'INACTIVE' },
@@ -540,11 +837,12 @@ test('Backend-Integration: RBAC, Zielgruppen-Einladung, Privacy, Abwesenheit, Ch
   );
   assert.equal(checkinRes.status, 200);
 
-  // Team-Training für alle in 8h anlegen -> Reminder-Dispatch benachrichtigt nur u-qb (u-lb antwortet oder fehlt)
+  // Reminder-Dispatch
   const remEventRes = await backendPlugin.handleRequest!(
     {
       method: 'POST',
       path: '/events',
+      scope: 'team',
       params: {},
       query: {},
       body: {
@@ -562,4 +860,106 @@ test('Backend-Integration: RBAC, Zielgruppen-Einladung, Privacy, Abwesenheit, Ch
   const remResult = await dispatchDueReminders(adminCtx);
   assert.equal(remResult.batchesSent, 1);
   assert.ok(remResult.recipientsNotified >= 2);
+});
+
+test('SDK v2.0: Plugin-Gruppen, Plugin-Saisons, CLUB_ADMIN-Kaskade & Multi-Scope Settings', async () => {
+  const db = createMockDb();
+  const sent: NotificationPayload[] = [];
+
+  // CLUB_ADMIN ohne explizite effektiveTeamRolle erbt TEAM_ADMIN
+  const clubAdminCtx = createCtx(db, null, 'u-club-admin', sent, { clubRolle: 'CLUB_ADMIN' });
+
+  // Dynamische Gruppe anlegen, auflisten, löschen
+  const addGroupRes = await backendPlugin.handleRequest!(
+    {
+      method: 'POST',
+      path: '/groups',
+      scope: 'team',
+      params: {},
+      query: {},
+      body: { label: 'Torwart' },
+    },
+    clubAdminCtx
+  );
+  assert.equal(addGroupRes.status, 201);
+  assert.equal((addGroupRes.body as { group: { slug: string } }).group.slug, 'torwart');
+
+  const listGroupsRes = await backendPlugin.handleRequest!(
+    { method: 'GET', path: '/groups', scope: 'team', params: {}, query: {}, body: {} },
+    clubAdminCtx
+  );
+  assert.equal((listGroupsRes.body as { groups: unknown[] }).groups.length, 1);
+
+  const delGroupRes = await backendPlugin.handleRequest!(
+    { method: 'DELETE', path: '/groups/torwart', scope: 'team', params: {}, query: {}, body: {} },
+    clubAdminCtx
+  );
+  assert.equal(delGroupRes.status, 200);
+
+  // Plugin-Saisons anlegen & aktivieren
+  const addSeasonRes = await backendPlugin.handleRequest!(
+    {
+      method: 'POST',
+      path: '/seasons',
+      scope: 'team',
+      params: {},
+      query: {},
+      body: { label: '2026/27', seasonKey: '2026-27', setActive: true },
+    },
+    clubAdminCtx
+  );
+  assert.equal(addSeasonRes.status, 201);
+  assert.equal((addSeasonRes.body as { activeSeason: string }).activeSeason, '2026-27');
+
+  await backendPlugin.handleRequest!(
+    {
+      method: 'POST',
+      path: '/seasons',
+      scope: 'team',
+      params: {},
+      query: {},
+      body: { label: '2027/28', seasonKey: '2027-28', setActive: false },
+    },
+    clubAdminCtx
+  );
+
+  const activateRes = await backendPlugin.handleRequest!(
+    {
+      method: 'PUT',
+      path: '/seasons/2027-28/activate',
+      scope: 'team',
+      params: {},
+      query: {},
+      body: {},
+    },
+    clubAdminCtx
+  );
+  assert.equal(activateRes.status, 200);
+  assert.equal((activateRes.body as { activeSeason: string }).activeSeason, '2027-28');
+
+  // Account-Settings (scope: 'system', ctx.team === null) funktionieren ohne Team-Kontext
+  const accountCtx = createCtx(db, null, 'u-member', sent, { omitTeam: true });
+  const saveUserPrefs = await backendPlugin.handleRequest!(
+    {
+      method: 'PUT',
+      path: '/settings/user',
+      scope: 'system',
+      params: {},
+      query: {},
+      body: { notifyOnInvite: false, notifyBeforeCutoff: true },
+    },
+    accountCtx
+  );
+  assert.equal(saveUserPrefs.status, 200);
+
+  const getAccountSettings = await backendPlugin.handleRequest!(
+    { method: 'GET', path: '/settings', scope: 'system', params: {}, query: {}, body: {} },
+    accountCtx
+  );
+  assert.equal(getAccountSettings.status, 200);
+  assert.equal(
+    (getAccountSettings.body as { userSettings: { notifyOnInvite: boolean } }).userSettings
+      .notifyOnInvite,
+    false
+  );
 });

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type {
-  PluginLaufzeitKontext,
-  SidelinePlugin,
-  TeamRolle,
+import {
+  definierePlugin,
+  type PluginLaufzeitKontext,
+  type PluginManifest,
 } from '@sidelineos/plugin-sdk';
-import manifest from '../plugin.manifest.json';
+import { Archive, Calendar } from 'lucide-react';
+import manifest from '../plugin.json';
 import {
   createAbsence,
   createEvent,
@@ -12,11 +13,9 @@ import {
   deleteAbsence,
   deleteEvent,
   fetchBootstrap,
-  fetchCoreTeamRoster,
   fetchEventDetail,
   saveCheckIn,
   submitRsvp,
-  syncRosterWithPlugin,
   updateEvent,
   type BootstrapPayload,
   type SaveEventPayload,
@@ -32,7 +31,7 @@ import {
 } from './components/EventFormModal.tsx';
 import { LiveCheckInView } from './components/LiveCheckInView.tsx';
 import { OverviewListView } from './components/OverviewListView.tsx';
-import { TeamSettingsPanel, UserSettingsPanel } from './components/SettingsPanels.tsx';
+import { AttendanceSettingsPanel } from './components/SettingsPanels.tsx';
 import { StatsView } from './components/StatsView.tsx';
 import { PlayerNextEventWidget, StaffResponseRateWidget } from './components/Widgets.tsx';
 import { tAttendance } from './services/i18n.ts';
@@ -41,26 +40,30 @@ import {
   buildTabBaseUrl,
   readEventIdFromUrl,
 } from './services/routing.ts';
-import type {
-  AttendanceEvent,
-  AttendanceStatus,
-  CheckInStatus,
-  EventDetailView,
+import {
+  isStaffRole,
+  type AttendanceEvent,
+  type AttendanceStatus,
+  type CheckInStatus,
+  type EventDetailView,
 } from './types.ts';
 
 export { PlayerNextEventWidget, StaffResponseRateWidget };
 
-const OPEN_CREATE_MODAL_EVENT = 'sideline-attendance:open-create';
-
 function AttendanceMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
-  const isStaff = ctx.aktiveTeamAnsicht === 'TEAM_ADMIN' || ctx.aktiveTeamAnsicht === 'COACH';
+  const team = ctx.team;
+  const teamId = team?.id ?? null;
+  const activeView = ctx.activeView || 'overview';
+  const role = ctx.effektiveTeamRolle ?? 'MEMBER';
+  const isStaff = isStaffRole(role);
+  const isReadOnly = Boolean(ctx.isReadOnly || team?.status === 'ARCHIVED');
 
+  const [selectedSeason, setSelectedSeason] = useState<string>('');
   const [bootstrap, setBootstrap] = useState<BootstrapPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyRsvp, setBusyRsvp] = useState(false);
 
-  // URL-synchronisierte Detail-Termin-ID (?event=<id>) — überlebt Reload, Direktlinks & Browser-History
   const [detailEventId, setDetailEventId] = useState<string | null>(() => readEventIdFromUrl());
   const [checkinEventId, setCheckinEventId] = useState<string | null>(null);
 
@@ -74,27 +77,39 @@ function AttendanceMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
     createEventFormDraft(240, null)
   );
 
+  // Teamwechsel setzt ausgewählte Saison & lokalen Detailzustand zurück
+  useEffect(() => {
+    setSelectedSeason('');
+    setBootstrap(null);
+    setCheckinEventId(null);
+    setShowEventModal(false);
+  }, [teamId]);
+
+  const effectiveSeason =
+    selectedSeason || bootstrap?.activeSeason || String(new Date().getFullYear());
+
   const attachmentAdapter = useMemo(
-    () => createEventAttachmentAdapter(ctx.team.id),
-    [ctx.team.id]
+    () =>
+      createEventAttachmentAdapter(teamId ?? '', {
+        isStorageAvailable: bootstrap?.storageAvailable ?? true,
+        apiFetch: ctx.apiFetch,
+      }),
+    [teamId, bootstrap?.storageAvailable, ctx.apiFetch]
   );
 
   const getEventHref = useCallback(
-    (eventId: string) => buildEventDetailUrl(eventId, { currentTab: ctx.aktuellerTab }),
-    [ctx.aktuellerTab]
+    (eventId: string) => buildEventDetailUrl(eventId, { currentTab: activeView }),
+    [activeView]
   );
 
-  const backHref = useMemo(
-    () => buildTabBaseUrl({ currentTab: ctx.aktuellerTab }),
-    [ctx.aktuellerTab]
-  );
+  const backHref = useMemo(() => buildTabBaseUrl({ currentTab: activeView }), [activeView]);
 
   const openEventDetail = useCallback(
     (eventId: string) => {
       setDetailEventId(eventId);
       setDetailError(null);
       if (typeof window !== 'undefined') {
-        const nextUrl = buildEventDetailUrl(eventId, { currentTab: ctx.aktuellerTab });
+        const nextUrl = buildEventDetailUrl(eventId, { currentTab: activeView });
         const currentUrl = `${window.location.pathname}${window.location.search}`;
         if (currentUrl !== nextUrl) {
           try {
@@ -105,7 +120,7 @@ function AttendanceMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
         }
       }
     },
-    [ctx.aktuellerTab]
+    [activeView]
   );
 
   const closeEventDetail = useCallback(
@@ -113,7 +128,7 @@ function AttendanceMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
       setDetailEventId(null);
       setDetailError(null);
       if (typeof window !== 'undefined') {
-        const nextUrl = buildTabBaseUrl({ currentTab: ctx.aktuellerTab });
+        const nextUrl = buildTabBaseUrl({ currentTab: activeView });
         const currentUrl = `${window.location.pathname}${window.location.search}`;
         if (currentUrl !== nextUrl) {
           try {
@@ -128,10 +143,9 @@ function AttendanceMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
         }
       }
     },
-    [ctx.aktuellerTab]
+    [activeView]
   );
 
-  // Browser Zurück/Vorwärts synchronisieren
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onPopState = () => {
@@ -142,36 +156,38 @@ function AttendanceMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  // Tab-Wechsel in der Core-Topbar entfernt ?event=... aus der URL -> Detailansicht sauber schließen,
-  // während ein direkter Reload auf /modules/attendance/<tab>?event=<id> die ID beibehält.
   useEffect(() => {
     setDetailEventId(readEventIdFromUrl());
     setDetailError(null);
-  }, [ctx.aktuellerTab]);
+  }, [activeView]);
 
   const loadAll = useCallback(async () => {
+    if (!teamId) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
-      const coreMembers = await fetchCoreTeamRoster(ctx.team.id);
-      if (coreMembers.length > 0) {
-        await syncRosterWithPlugin(ctx.team.id, coreMembers);
-      }
-      const data = await fetchBootstrap(ctx.team.id, ctx.gewaehlteSaison);
+      const data = await fetchBootstrap(teamId, selectedSeason || undefined, ctx.apiFetch);
       setBootstrap(data);
+      if (!selectedSeason && data.activeSeason) {
+        setSelectedSeason(data.activeSeason);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Daten konnten nicht geladen werden.');
     } finally {
       setLoading(false);
     }
-  }, [ctx.team.id, ctx.gewaehlteSaison]);
+  }, [teamId, selectedSeason, ctx.apiFetch]);
 
   const loadDetail = useCallback(
     async (eventId: string) => {
+      if (!teamId) return;
       setLoadingDetail(true);
       setDetailError(null);
       try {
-        const detail = await fetchEventDetail(ctx.team.id, eventId);
+        const detail = await fetchEventDetail(teamId, eventId, ctx.apiFetch);
         setEventDetail(detail);
       } catch (err) {
         setEventDetail(null);
@@ -180,7 +196,7 @@ function AttendanceMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
         setLoadingDetail(false);
       }
     },
-    [ctx.team.id]
+    [teamId, ctx.apiFetch]
   );
 
   useEffect(() => {
@@ -188,32 +204,25 @@ function AttendanceMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
   }, [loadAll]);
 
   const activeLoadedEventId =
-    ctx.aktuellerTab === 'checkin' && isStaff ? checkinEventId : detailEventId;
+    activeView === 'checkin' && isStaff ? checkinEventId : detailEventId;
 
   useEffect(() => {
-    if (activeLoadedEventId) {
+    if (activeLoadedEventId && teamId) {
       void loadDetail(activeLoadedEventId);
     } else {
       setEventDetail(null);
       setDetailError(null);
     }
-  }, [activeLoadedEventId, loadDetail]);
+  }, [activeLoadedEventId, teamId, loadDetail]);
 
   const openOverlayForEvent = useCallback(
     (event?: AttendanceEvent | null) => {
+      if (isReadOnly) return;
       setEventDraft(createEventFormDraft(defaultCutoffMinutes, event ?? null));
       setShowEventModal(true);
     },
-    [defaultCutoffMinutes]
+    [defaultCutoffMinutes, isReadOnly]
   );
-
-  useEffect(() => {
-    const onOpenCreate = () => {
-      openOverlayForEvent(null);
-    };
-    window.addEventListener(OPEN_CREATE_MODAL_EVENT, onOpenCreate);
-    return () => window.removeEventListener(OPEN_CREATE_MODAL_EVENT, onOpenCreate);
-  }, [openOverlayForEvent]);
 
   async function handleRsvp(
     eventId: string,
@@ -221,9 +230,10 @@ function AttendanceMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
     comment: string,
     targetUserUuid?: string
   ) {
+    if (!teamId || isReadOnly) return;
     setBusyRsvp(true);
     try {
-      await submitRsvp(ctx.team.id, eventId, { status, comment, targetUserUuid });
+      await submitRsvp(teamId, eventId, { status, comment, targetUserUuid }, ctx.apiFetch);
       await loadAll();
       if (detailEventId === eventId) {
         await loadDetail(eventId);
@@ -234,15 +244,16 @@ function AttendanceMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
   }
 
   async function handleSaveEvent(payload: SaveEventPayload, eventId?: string) {
+    if (!teamId || isReadOnly) return;
     if (eventId) {
-      await updateEvent(ctx.team.id, eventId, payload);
+      await updateEvent(teamId, eventId, payload, ctx.apiFetch);
     } else {
-      await createEvent(ctx.team.id, payload);
+      await createEvent(teamId, payload, ctx.apiFetch);
     }
     setEventDraft(createEventFormDraft(defaultCutoffMinutes, null));
     setShowEventModal(false);
-    if (ctx.aktuellerTab === 'editor') {
-      ctx.onTabWechseln('calendar');
+    if (activeView === 'editor') {
+      ctx.navigateToView('calendar');
     }
     await loadAll();
     if (eventId && detailEventId === eventId) {
@@ -251,14 +262,16 @@ function AttendanceMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
   }
 
   async function handleDeleteEvent(eventId: string, scope: 'single' | 'series') {
-    await deleteEvent(ctx.team.id, eventId, scope);
+    if (!teamId || isReadOnly) return;
+    await deleteEvent(teamId, eventId, scope, ctx.apiFetch);
     closeEventDetail({ replace: true });
     setEventDetail(null);
     await loadAll();
   }
 
   async function handleSaveCheckIn(eventId: string, userUuid: string, actualStatus: CheckInStatus) {
-    await saveCheckIn(ctx.team.id, eventId, { userUuid, actualStatus });
+    if (!teamId || isReadOnly) return;
+    await saveCheckIn(teamId, eventId, { userUuid, actualStatus }, ctx.apiFetch);
     await loadDetail(eventId);
   }
 
@@ -276,6 +289,19 @@ function AttendanceMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
     );
   }, [bootstrap]);
 
+  if (!teamId) {
+    return (
+      <div className="sl-attendance-scope">
+        <section className="rounded-xl border border-sl-border bg-sl-surface p-8 text-center space-y-2">
+          <Calendar className="w-8 h-8 text-sl-subtle mx-auto" />
+          <p className="text-sm font-medium text-sl-heading">
+            {tAttendance(ctx.locale, 'noTeamSelected')}
+          </p>
+        </section>
+      </div>
+    );
+  }
+
   if (loading && !bootstrap && !detailEventId) {
     return (
       <div className="sl-attendance-scope">
@@ -286,11 +312,40 @@ function AttendanceMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
     );
   }
 
-  const showDetailView = Boolean(detailEventId) && ctx.aktuellerTab !== 'checkin';
+  const showDetailView = Boolean(detailEventId) && activeView !== 'checkin';
+  const seasons = bootstrap?.seasons ?? [];
+  const groups = bootstrap?.groups ?? [];
 
   return (
     <div className="sl-attendance-scope">
       <div className="space-y-5">
+        {isReadOnly && (
+          <div className="rounded-xl border border-sl-warning-text/40 bg-sl-warning-text/10 px-4 py-3 text-xs text-sl-warning-text flex items-center gap-2.5">
+            <Archive className="w-4 h-4 shrink-0" />
+            <span>{tAttendance(ctx.locale, 'readOnlyBanner')}</span>
+          </div>
+        )}
+
+        {seasons.length > 1 && !showDetailView && (
+          <div className="flex items-center justify-end gap-2">
+            <label className="text-xs text-sl-muted inline-flex items-center gap-2">
+              <span>{ctx.locale === 'en' ? 'Season' : 'Saison'}</span>
+              <select
+                value={effectiveSeason}
+                onChange={(e) => setSelectedSeason(e.target.value)}
+                className="min-h-[34px] px-3 py-1 text-xs rounded-lg border border-sl-border bg-sl-surface text-sl-heading"
+              >
+                {seasons.map((s) => (
+                  <option key={s.seasonKey} value={s.seasonKey}>
+                    {s.label}
+                    {s.isActive ? (ctx.locale === 'en' ? ' (Active)' : ' (Aktiv)') : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        )}
+
         {error && (
           <div className="rounded-lg border border-sl-danger/50 bg-sl-danger/10 px-4 py-3 text-xs text-sl-danger-text">
             {error}
@@ -302,8 +357,11 @@ function AttendanceMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
             detail={eventDetail}
             loading={loadingDetail}
             loadError={detailError}
-            teamRolle={ctx.aktiveTeamAnsicht}
+            teamRolle={role}
+            isReadOnly={isReadOnly}
             roster={bootstrap?.roster ?? []}
+            groups={groups}
+            userGroups={ctx.userGroups}
             attachmentAdapter={attachmentAdapter}
             backHref={backHref}
             locale={ctx.locale}
@@ -313,13 +371,14 @@ function AttendanceMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
             onDeleteEvent={handleDeleteEvent}
             onReloadDetail={() => void loadDetail(detailEventId)}
           />
-        ) : ctx.aktuellerTab === 'overview' ? (
+        ) : activeView === 'overview' ? (
           <OverviewListView
             events={bootstrap?.events ?? []}
             openInvitedEvents={openInvitedEvents}
             nextTeamEvent={nextTeamEvent}
             liveCheckinEnabled={bootstrap?.settings.liveCheckinEnabled ?? false}
             isStaff={isStaff}
+            isReadOnly={isReadOnly}
             busyRsvp={busyRsvp}
             locale={ctx.locale}
             getEventHref={getEventHref}
@@ -328,36 +387,38 @@ function AttendanceMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
             onCreateEvent={() => openOverlayForEvent(null)}
             onOpenCheckIn={(id) => {
               setCheckinEventId(id);
-              ctx.onTabWechseln('checkin');
+              ctx.navigateToView('checkin');
             }}
           />
-        ) : ctx.aktuellerTab === 'calendar' ? (
+        ) : activeView === 'calendar' ? (
           <CalendarView
             events={bootstrap?.events ?? []}
             isStaff={isStaff}
+            isReadOnly={isReadOnly}
             locale={ctx.locale}
             getEventHref={getEventHref}
             onSelectEvent={openEventDetail}
             onCreateEvent={() => openOverlayForEvent(null)}
           />
-        ) : ctx.aktuellerTab === 'absences' ? (
+        ) : activeView === 'absences' ? (
           <AbsencesView
             absences={bootstrap?.absences ?? []}
             roster={bootstrap?.roster ?? []}
-            currentUserUuid={ctx.benutzer.uuid}
+            currentUserUuid={ctx.user.uuid}
             isStaff={isStaff}
+            isReadOnly={isReadOnly}
             locale={ctx.locale}
             onCreateAbsence={async (payload) => {
-              const res = await createAbsence(ctx.team.id, payload);
+              const res = await createAbsence(teamId, payload, ctx.apiFetch);
               await loadAll();
               return res;
             }}
             onDeleteAbsence={async (id) => {
-              await deleteAbsence(ctx.team.id, id);
+              await deleteAbsence(teamId, id, ctx.apiFetch);
               await loadAll();
             }}
           />
-        ) : ctx.aktuellerTab === 'checkin' && isStaff ? (
+        ) : activeView === 'checkin' && isStaff ? (
           <LiveCheckInView
             events={bootstrap?.events ?? []}
             selectedEventId={checkinEventId}
@@ -365,48 +426,56 @@ function AttendanceMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
             loadingDetail={loadingDetail}
             liveCheckinEnabled={bootstrap?.settings.liveCheckinEnabled ?? false}
             roster={bootstrap?.roster ?? []}
+            groups={groups}
+            userGroups={ctx.userGroups}
+            isReadOnly={isReadOnly}
             locale={ctx.locale}
             onSelectEvent={(id) => setCheckinEventId(id)}
             onSaveCheckIn={handleSaveCheckIn}
-            onOpenTeamSettings={ctx.onTeamSettingsOeffnen}
           />
-        ) : ctx.aktuellerTab === 'editor' && isStaff ? (
+        ) : activeView === 'editor' && isStaff ? (
           <EventFormTabView
-            season={ctx.gewaehlteSaison}
+            season={effectiveSeason}
             draft={eventDraft}
             onDraftChange={setEventDraft}
             roster={bootstrap?.roster ?? []}
+            groups={groups}
+            userGroups={ctx.userGroups}
+            isReadOnly={isReadOnly}
             locale={ctx.locale}
             onCancel={() => {
               setEventDraft(createEventFormDraft(defaultCutoffMinutes, null));
-              ctx.onTabWechseln('calendar');
+              ctx.navigateToView('calendar');
             }}
             onPopInOverlay={() => {
-              ctx.onTabWechseln('calendar');
+              ctx.navigateToView('calendar');
               setShowEventModal(true);
             }}
             onSave={handleSaveEvent}
           />
         ) : (
           <StatsView
-            teamId={ctx.team.id}
-            season={ctx.gewaehlteSaison}
+            teamId={teamId}
+            season={effectiveSeason}
             isStaff={isStaff}
+            apiFetch={ctx.apiFetch}
             locale={ctx.locale}
           />
         )}
 
-        {showEventModal && isStaff && (
+        {showEventModal && isStaff && !isReadOnly && (
           <EventFormModal
-            season={ctx.gewaehlteSaison}
+            season={effectiveSeason}
             draft={eventDraft}
             onDraftChange={setEventDraft}
             roster={bootstrap?.roster ?? []}
+            groups={groups}
+            userGroups={ctx.userGroups}
             locale={ctx.locale}
             onClose={() => setShowEventModal(false)}
             onPopOutToTab={() => {
               setShowEventModal(false);
-              ctx.onTabWechseln('editor');
+              ctx.navigateToView('editor');
             }}
             onSave={handleSaveEvent}
           />
@@ -416,41 +485,10 @@ function AttendanceMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
   );
 }
 
-function getAttendanceTabs({ teamRolle, locale }: { teamRolle: TeamRolle; locale?: string }) {
-  const base = [
-    { id: 'overview', label: tAttendance(locale, 'tabOverview') },
-    { id: 'calendar', label: tAttendance(locale, 'tabCalendar') },
-    { id: 'absences', label: tAttendance(locale, 'tabAbsences') },
-  ];
-  if (teamRolle === 'TEAM_ADMIN' || teamRolle === 'COACH') {
-    base.push({ id: 'checkin', label: tAttendance(locale, 'tabCheckIn') });
-  }
-  base.push({ id: 'stats', label: tAttendance(locale, 'tabStats') });
-  if (teamRolle === 'TEAM_ADMIN' || teamRolle === 'COACH') {
-    base.push({ id: 'editor', label: tAttendance(locale, 'tabEditor') });
-  }
-  return base;
-}
-
-export const plugin: SidelinePlugin = {
-  manifest: manifest as SidelinePlugin['manifest'],
-  defaultTab: 'overview',
-  getTabs: getAttendanceTabs,
-  PrimaerAktion: ({ ctx, className }) =>
-    ctx.aktiveTeamAnsicht !== 'PLAYER' ? (
-      <button
-        type="button"
-        onClick={() => window.dispatchEvent(new CustomEvent(OPEN_CREATE_MODAL_EVENT))}
-        className={className}
-      >
-        {tAttendance(ctx.locale, 'ctaNewEvent')}
-      </button>
-    ) : null,
-  renderMainView: (ctx) => <AttendanceMainView ctx={ctx} />,
-  settingsPanels: {
-    user: UserSettingsPanel,
-    team: TeamSettingsPanel,
-  },
-};
+export const plugin = definierePlugin({
+  manifest: manifest as PluginManifest,
+  HauptAnsicht: AttendanceMainView,
+  SettingsPanel: AttendanceSettingsPanel,
+});
 
 export default plugin;

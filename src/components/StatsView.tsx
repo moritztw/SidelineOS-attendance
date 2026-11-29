@@ -1,17 +1,23 @@
 import { useEffect, useMemo, useState } from 'react';
 import { BarChart3, Download } from 'lucide-react';
-import { fetchStatsCsvExport, fetchStatsReport } from '../api/attendanceApi.ts';
+import {
+  fetchStatsCsvExport,
+  fetchStatsReport,
+  type ApiFetchFn,
+} from '../api/attendanceApi.ts';
 import type { StatsReport } from '../types.ts';
 
 export function StatsView({
   teamId,
   season,
   isStaff,
+  apiFetch,
   locale = 'de',
 }: {
   teamId: string;
   season: string;
   isStaff: boolean;
+  apiFetch?: ApiFetchFn;
   locale?: string;
 }) {
   const isEn = locale.startsWith('en');
@@ -20,17 +26,21 @@ export function StatsView({
   const [report, setReport] = useState<StatsReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [groupTab, setGroupTab] = useState<'UNIT' | 'POSITION'>('UNIT');
+  const [groupTab, setGroupTab] = useState<'GROUP' | 'POSITION'>('GROUP');
 
   async function loadStats() {
     setLoading(true);
     setError(null);
     try {
-      const data = await fetchStatsReport(teamId, {
-        season,
-        from: fromDate ? new Date(`${fromDate}T00:00:00.000Z`).toISOString() : undefined,
-        to: toDate ? new Date(`${toDate}T23:59:59.999Z`).toISOString() : undefined,
-      });
+      const data = await fetchStatsReport(
+        teamId,
+        {
+          season,
+          from: fromDate ? new Date(`${fromDate}T00:00:00.000Z`).toISOString() : undefined,
+          to: toDate ? new Date(`${toDate}T23:59:59.999Z`).toISOString() : undefined,
+        },
+        apiFetch
+      );
       setReport(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Statistiken konnten nicht geladen werden.');
@@ -41,15 +51,19 @@ export function StatsView({
 
   useEffect(() => {
     void loadStats();
-  }, [teamId, season, fromDate, toDate]);
+  }, [teamId, season, fromDate, toDate, apiFetch]);
 
   async function handleExportCsv() {
     try {
-      const { filename, csv } = await fetchStatsCsvExport(teamId, {
-        season,
-        from: fromDate ? new Date(`${fromDate}T00:00:00.000Z`).toISOString() : undefined,
-        to: toDate ? new Date(`${toDate}T23:59:59.999Z`).toISOString() : undefined,
-      });
+      const { filename, csv } = await fetchStatsCsvExport(
+        teamId,
+        {
+          season,
+          from: fromDate ? new Date(`${fromDate}T00:00:00.000Z`).toISOString() : undefined,
+          to: toDate ? new Date(`${toDate}T23:59:59.999Z`).toISOString() : undefined,
+        },
+        apiFetch
+      );
       const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -78,11 +92,10 @@ export function StatsView({
     return { totalInvited, totalPresent, totalOpen, avgRate };
   }, [report]);
 
-  const groups = groupTab === 'UNIT' ? report?.byUnit ?? [] : report?.byPosition ?? [];
+  const groups = groupTab === 'GROUP' ? report?.byGroup ?? [] : report?.byPosition ?? [];
 
   return (
     <div className="space-y-5">
-      {/* Kopfzeile mit Zeitraumfilter & CSV-Export */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold text-sl-heading">
           {isEn ? 'Attendance Statistics' : 'Statistiken'}
@@ -143,7 +156,6 @@ export function StatsView({
         </div>
       ) : (
         <>
-          {/* Oberer 2-Spalten-Bereich: KPI-Übersicht + Gruppenvergleich */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
             <section className="lg:col-span-4 rounded-xl border border-sl-border bg-sl-surface p-5 flex flex-col justify-between gap-4">
               <div className="space-y-1">
@@ -183,7 +195,6 @@ export function StatsView({
               </dl>
             </section>
 
-            {/* Gruppen-Auswertung nach Units / Positionen */}
             <section className="lg:col-span-8 rounded-xl border border-sl-border bg-sl-surface p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
@@ -196,14 +207,14 @@ export function StatsView({
                 <div className="flex items-center gap-1 p-1 rounded-lg bg-sl-canvas border border-sl-border">
                   <button
                     type="button"
-                    onClick={() => setGroupTab('UNIT')}
+                    onClick={() => setGroupTab('GROUP')}
                     className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${
-                      groupTab === 'UNIT'
+                      groupTab === 'GROUP'
                         ? 'bg-sl-elevated text-sl-heading'
                         : 'text-sl-muted hover:text-sl-heading'
                     }`}
                   >
-                    Units
+                    {isEn ? 'Groups' : 'Gruppen'}
                   </button>
                   <button
                     type="button"
@@ -253,7 +264,6 @@ export function StatsView({
             </section>
           </div>
 
-          {/* Spieler-Tabelle */}
           <section className="rounded-xl border border-sl-border bg-sl-surface overflow-hidden">
             <div className="px-5 py-4 border-b border-sl-border flex items-center justify-between gap-2">
               <h3 className="text-base font-semibold text-sl-heading">
@@ -271,7 +281,9 @@ export function StatsView({
                 <thead className="border-b border-sl-border text-sl-muted bg-sl-canvas">
                   <tr>
                     <th className="py-3 px-4 font-medium">{isEn ? 'Member' : 'Name'}</th>
-                    <th className="py-3 px-3 font-medium">Unit · Pos</th>
+                    <th className="py-3 px-3 font-medium">
+                      {isEn ? 'Groups · Pos' : 'Gruppen · Pos'}
+                    </th>
                     <th className="py-3 px-3 font-medium text-right">
                       {isEn ? 'Invited' : 'Eingel.'}
                     </th>
@@ -294,43 +306,45 @@ export function StatsView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-sl-border">
-                  {report.players.map((p) => (
-                    <tr key={p.userUuid} className="hover:bg-sl-elevated/40">
-                      <td className="py-3 px-4 font-semibold text-sl-heading whitespace-nowrap">
-                        {p.trikotNummer && (
-                          <span className="font-mono tabular-nums text-sl-muted font-normal mr-1.5">
-                            #{p.trikotNummer}
-                          </span>
-                        )}
-                        {p.vollerName}
-                      </td>
-                      <td className="py-3 px-3 text-sl-muted whitespace-nowrap">
-                        {p.units.join(', ')}
-                        {p.position ? ` · ${p.position}` : ''}
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums text-sl-primary">
-                        {p.invitedCount}
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums text-sl-success-text">
-                        {p.presentCount}
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums text-sl-primary">
-                        {p.inactiveCount}
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums text-sl-danger-text">
-                        {p.absentCount}
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums text-sl-warning-text">
-                        {p.unansweredCount}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-sl-heading">
-                        {p.attendanceRatePercent.toFixed(1)}%
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-sl-primary">
-                        {p.checkinTotal > 0 ? `${p.checkinPresentCount}/${p.checkinTotal}` : '—'}
-                      </td>
-                    </tr>
-                  ))}
+                  {report.players.map((p) => {
+                    const groupPos = [p.groups.join(', '), p.position].filter(Boolean).join(' · ');
+                    return (
+                      <tr key={p.userUuid} className="hover:bg-sl-elevated/40">
+                        <td className="py-3 px-4 font-semibold text-sl-heading whitespace-nowrap">
+                          {p.trikotNummer && (
+                            <span className="font-mono tabular-nums text-sl-muted font-normal mr-1.5">
+                              #{p.trikotNummer}
+                            </span>
+                          )}
+                          {p.vollerName}
+                        </td>
+                        <td className="py-3 px-3 text-sl-muted whitespace-nowrap">
+                          {groupPos || '—'}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-sl-primary">
+                          {p.invitedCount}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-sl-success-text">
+                          {p.presentCount}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-sl-primary">
+                          {p.inactiveCount}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-sl-danger-text">
+                          {p.absentCount}
+                        </td>
+                        <td className="py-3 px-3 text-right font-mono tabular-nums text-sl-warning-text">
+                          {p.unansweredCount}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-sl-heading">
+                          {p.attendanceRatePercent.toFixed(1)}%
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums text-sl-primary">
+                          {p.checkinTotal > 0 ? `${p.checkinPresentCount}/${p.checkinTotal}` : '—'}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

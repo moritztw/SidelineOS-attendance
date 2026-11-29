@@ -11,14 +11,20 @@ import {
   Search,
   Trash2,
 } from 'lucide-react';
-import type { SpielerUnit, TeamRolle } from '@sidelineos/plugin-sdk';
+import type { TeamRolle } from '@sidelineos/plugin-sdk';
 import { buildTabBaseUrl, isModifiedLinkClick } from '../services/routing.ts';
-import { collectAvailablePositions, filterParticipants } from '../services/targeting.ts';
-import type {
-  AttendanceStatus,
-  CoreAttachmentBridgeAdapter,
-  EventDetailView,
-  RosterMember,
+import {
+  collectAvailableGroups,
+  collectAvailablePositions,
+  filterParticipants,
+} from '../services/targeting.ts';
+import {
+  isStaffRole,
+  type AttendanceGroup,
+  type AttendanceStatus,
+  type CoreAttachmentBridgeAdapter,
+  type EventDetailView,
+  type RosterMember,
 } from '../types.ts';
 import { AttachmentAdapterPanel } from './AttachmentAdapterPanel.tsx';
 import {
@@ -36,7 +42,10 @@ export function EventDetailDrawer({
   loading,
   loadError,
   teamRolle,
+  isReadOnly = false,
   roster,
+  groups,
+  userGroups,
   attachmentAdapter,
   backHref,
   locale = 'de',
@@ -50,7 +59,10 @@ export function EventDetailDrawer({
   loading: boolean;
   loadError?: string | null;
   teamRolle: TeamRolle;
+  isReadOnly?: boolean;
   roster: RosterMember[];
+  groups: AttendanceGroup[];
+  userGroups: string[];
   attachmentAdapter: CoreAttachmentBridgeAdapter;
   backHref?: string;
   locale?: string;
@@ -66,13 +78,13 @@ export function EventDetailDrawer({
   onReloadDetail: () => void;
 }) {
   const isEn = locale.startsWith('en');
-  const isStaff = teamRolle === 'TEAM_ADMIN' || teamRolle === 'COACH';
+  const isStaff = isStaffRole(teamRolle);
   const [comment, setComment] = useState(detail?.event.myResponse?.comment ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
 
-  const [unitFilter, setUnitFilter] = useState<SpielerUnit | 'ALL'>('ALL');
+  const [groupFilter, setGroupFilter] = useState<string>('ALL');
   const [positionFilter, setPositionFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<AttendanceStatus | 'UNANSWERED' | 'ALL'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
@@ -82,17 +94,21 @@ export function EventDetailDrawer({
     setError(null);
   }, [detail?.event.id, detail?.event.myResponse?.comment]);
 
+  const availableGroups = useMemo(
+    () => collectAvailableGroups(roster, groups, userGroups),
+    [roster, groups, userGroups]
+  );
   const availablePositions = useMemo(() => collectAvailablePositions(roster), [roster]);
 
   const filteredParticipants = useMemo(() => {
     if (!detail) return [];
     return filterParticipants(detail.participants, {
-      unit: unitFilter,
+      group: groupFilter,
       position: positionFilter,
       status: statusFilter,
       query: searchQuery,
     });
-  }, [detail, unitFilter, positionFilter, statusFilter, searchQuery]);
+  }, [detail, groupFilter, positionFilter, statusFilter, searchQuery]);
 
   const resolvedBackHref = backHref ?? buildTabBaseUrl();
 
@@ -136,10 +152,12 @@ export function EventDetailDrawer({
   }
 
   const ev = detail.event;
-  // Strikt nur Coaches und Team-Admins dürfen Links und Anhänge hinzufügen/entfernen
-  const canManageAttachments = isStaff;
+  // Strikt nur Staff und Team-Admins dürfen Links und Anhänge hinzufügen/entfernen
+  const canManageAttachments = isStaff && !isReadOnly;
+  const canRespond = ev.canRespond && !isReadOnly;
 
   async function handleRsvp(status: AttendanceStatus, targetUserUuid?: string) {
+    if (isReadOnly) return;
     setBusy(true);
     setError(null);
     try {
@@ -190,7 +208,7 @@ export function EventDetailDrawer({
                 </span>
               </button>
 
-              {isStaff && (
+              {isStaff && !isReadOnly && (
                 <>
                   <button
                     type="button"
@@ -293,7 +311,7 @@ export function EventDetailDrawer({
             <div className="space-y-3.5">
               <StatusSegmentedPicker
                 value={ev.myResponse?.status ?? null}
-                disabled={!ev.canRespond}
+                disabled={!canRespond}
                 busy={busy}
                 size="lg"
                 locale={locale}
@@ -304,12 +322,12 @@ export function EventDetailDrawer({
                 <textarea
                   rows={3}
                   value={comment}
-                  disabled={!ev.canRespond || busy}
+                  disabled={!canRespond || busy}
                   onChange={(e) => setComment(e.target.value)}
                   placeholder={isEn ? 'Optional comment…' : 'Optionale Begründung / Anmerkung…'}
                   className="w-full px-3.5 py-2.5 text-xs rounded-lg border border-sl-border bg-sl-canvas text-sl-heading placeholder:text-sl-subtle focus:outline-none focus:border-sl-accent resize-y"
                 />
-                {ev.myResponse && ev.canRespond && (
+                {ev.myResponse && canRespond && (
                   <div className="flex justify-end">
                     <button
                       type="button"
@@ -323,13 +341,19 @@ export function EventDetailDrawer({
                 )}
               </div>
 
-              {!ev.canRespond && ev.isCutoffLockedForPlayers && (
+              {isReadOnly ? (
+                <p className="text-xs text-sl-muted">
+                  {isEn
+                    ? 'Archived team: responses are read-only.'
+                    : 'Archiviertes Team: Rückmeldungen sind schreibgeschützt.'}
+                </p>
+              ) : !canRespond && ev.isCutoffLockedForPlayers ? (
                 <p className="text-xs text-sl-warning-text">
                   {isEn
                     ? 'The response deadline has passed.'
-                    : 'Die Rückmeldefrist ist abgelaufen. Änderungen sind für Spieler gesperrt.'}
+                    : 'Die Rückmeldefrist ist abgelaufen. Änderungen sind für Mitglieder gesperrt.'}
                 </p>
-              )}
+              ) : null}
             </div>
           )}
 
@@ -355,8 +379,8 @@ export function EventDetailDrawer({
           {detail.responsesHiddenForRole ? (
             <p className="text-xs text-sl-muted py-2">
               {isEn
-                ? 'Individual player responses and comments are visible to coaching staff only.'
-                : 'Einzelne Rückmeldungen und Abmeldegründe anderer Spieler sind gemäß Team-Einstellung nur für Coaches & Staff einsehbar.'}
+                ? 'Individual member responses and comments are visible to staff only.'
+                : 'Einzelne Rückmeldungen und Abmeldegründe anderer Mitglieder sind gemäß Team-Einstellung nur für Staff & Admins einsehbar.'}
             </p>
           ) : (
             <>
@@ -367,20 +391,22 @@ export function EventDetailDrawer({
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder={isEn ? 'Search player…' : 'Spieler suchen…'}
+                    placeholder={isEn ? 'Search member…' : 'Teilnehmer suchen…'}
                     className="w-full min-h-[38px] pl-8 pr-3 py-2 text-xs rounded-lg border border-sl-border bg-sl-canvas text-sl-heading placeholder:text-sl-subtle focus:outline-none focus:border-sl-accent"
                   />
                 </div>
 
                 <select
-                  value={unitFilter}
-                  onChange={(e) => setUnitFilter(e.target.value as SpielerUnit | 'ALL')}
+                  value={groupFilter}
+                  onChange={(e) => setGroupFilter(e.target.value)}
                   className="min-h-[38px] px-3 py-2 text-xs rounded-lg border border-sl-border bg-sl-canvas text-sl-heading"
                 >
-                  <option value="ALL">{isEn ? 'All Units' : 'Alle Units'}</option>
-                  <option value="OFFENSE">OFFENSE</option>
-                  <option value="DEFENSE">DEFENSE</option>
-                  <option value="SPECIAL_TEAMS">SPECIAL_TEAMS</option>
+                  <option value="ALL">{isEn ? 'All Groups' : 'Alle Gruppen'}</option>
+                  {availableGroups.map((g) => (
+                    <option key={g.key} value={g.label}>
+                      {g.label}
+                    </option>
+                  ))}
                 </select>
 
                 <select
@@ -421,13 +447,19 @@ export function EventDetailDrawer({
                   <table className="w-full text-left text-xs">
                     <thead className="border-b border-sl-border text-sl-muted bg-sl-elevated/30">
                       <tr>
-                        <th className="py-2.5 px-3.5 font-medium">{isEn ? 'Player' : 'Spieler'}</th>
-                        <th className="py-2.5 px-3 font-medium">Unit · Pos</th>
-                        <th className="py-2.5 px-3 font-medium">{isEn ? 'Status' : 'Status'}</th>
-                        <th className="py-2.5 px-3 font-medium">{isEn ? 'Comment' : 'Kommentar'}</th>
-                        {isStaff && (
+                        <th className="py-2.5 px-3.5 font-medium">
+                          {isEn ? 'Member' : 'Teilnehmer'}
+                        </th>
+                        <th className="py-2.5 px-3 font-medium">
+                          {isEn ? 'Groups · Pos' : 'Gruppen · Pos'}
+                        </th>
+                        <th className="py-2.5 px-3 font-medium">Status</th>
+                        <th className="py-2.5 px-3 font-medium">
+                          {isEn ? 'Comment' : 'Kommentar'}
+                        </th>
+                        {isStaff && !isReadOnly && (
                           <th className="py-2.5 px-3.5 font-medium text-right">
-                            {isEn ? 'Staff Override' : 'Coach-Override'}
+                            {isEn ? 'Staff Override' : 'Staff-Override'}
                           </th>
                         )}
                       </tr>
@@ -435,6 +467,7 @@ export function EventDetailDrawer({
                     <tbody className="divide-y divide-sl-border">
                       {filteredParticipants.map(({ member, response }) => {
                         const meta = response ? STATUS_META[response.status] : null;
+                        const groupLabel = member.groups.length > 0 ? member.groups.join(', ') : '—';
                         return (
                           <tr key={member.userUuid} className="hover:bg-sl-elevated/40">
                             <td className="py-3 px-3.5 font-semibold text-sl-heading whitespace-nowrap">
@@ -446,7 +479,7 @@ export function EventDetailDrawer({
                               {member.vollerName}
                             </td>
                             <td className="py-3 px-3 text-sl-muted whitespace-nowrap">
-                              {member.units.join(', ')}
+                              {groupLabel}
                               {member.position ? ` · ${member.position}` : ''}
                             </td>
                             <td className="py-3 px-3 whitespace-nowrap">
@@ -466,7 +499,7 @@ export function EventDetailDrawer({
                             <td className="py-3 px-3 text-sl-primary max-w-xs truncate">
                               {response?.comment || '—'}
                             </td>
-                            {isStaff && (
+                            {isStaff && !isReadOnly && (
                               <td className="py-3 px-3.5 text-right whitespace-nowrap">
                                 <select
                                   aria-label={`Status für ${member.vollerName}`}
@@ -502,6 +535,7 @@ export function EventDetailDrawer({
           eventId={ev.id}
           attachments={detail.attachments}
           canManage={canManageAttachments}
+          isReadOnly={isReadOnly}
           adapter={attachmentAdapter}
           locale={locale}
           onChanged={onReloadDetail}

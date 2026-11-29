@@ -177,20 +177,34 @@ export function formatEventDateRange(startsAt: string, endsAt: string, locale = 
   return timePart ? `${datePart} · ${timePart}` : datePart;
 }
 
+export function formatRoleLabel(role: string, locale = 'de'): string {
+  const isEn = locale.startsWith('en');
+  switch (role) {
+    case 'TEAM_ADMIN':
+      return 'Team-Admin';
+    case 'STAFF':
+      return 'Staff';
+    case 'MEMBER':
+      return isEn ? 'Member' : 'Mitglied';
+    default:
+      return role;
+  }
+}
+
 export function formatTargetSummary(target: EventTargetCriteria, locale = 'de'): string {
   const isEn = locale.startsWith('en');
   if (target.targetAll) {
     return isEn ? 'Entire Team' : 'Gesamtes Team';
   }
   const parts: string[] = [];
-  if (target.targetUnits.length > 0) {
-    parts.push(target.targetUnits.join(', '));
+  if (target.targetGroups.length > 0) {
+    parts.push(target.targetGroups.join(', '));
   }
   if (target.targetPositions.length > 0) {
     parts.push(target.targetPositions.join(', '));
   }
   if (target.targetRoles.length > 0) {
-    parts.push(target.targetRoles.join(', '));
+    parts.push(target.targetRoles.map((r) => formatRoleLabel(r, locale)).join(', '));
   }
   if (target.targetUserUuids.length > 0) {
     parts.push(

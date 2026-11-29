@@ -1,4 +1,4 @@
-import type { SpielerUnit, TeamRolle } from '@sidelineos/plugin-sdk';
+import type { MitgliedschaftStatus, TeamRolle } from '@sidelineos/plugin-sdk';
 
 export type AttendanceStatus = 'PRESENT' | 'INACTIVE' | 'UNCERTAIN' | 'ABSENT';
 export type CheckInStatus = 'PRESENT' | 'INACTIVE' | 'ABSENT';
@@ -7,44 +7,51 @@ export type NonInvitedVisibility = 'TRANSPARENT' | 'HIDDEN';
 export type ResponseVisibility = 'TEAM' | 'STAFF_ONLY';
 export type ResponseSource = 'MANUAL' | 'LONG_TERM_ABSENCE';
 export type AbsenceReasonType = 'VACATION' | 'INJURY' | 'PERSONAL';
-export type AttachmentKind = 'LINK' | 'CORE_ATTACHMENT';
+export type AttachmentKind = 'LINK' | 'STORAGE_FILE' | 'CORE_ATTACHMENT';
 export type RecurrenceKind = 'NONE' | 'WEEKLY' | 'BIWEEKLY';
 
-export const FOOTBALL_POSITIONS: readonly string[] = [
-  'QB',
-  'RB',
-  'FB',
-  'WR',
-  'TE',
-  'OL',
-  'OT',
-  'OG',
-  'C',
-  'DL',
-  'DE',
-  'DT',
-  'NT',
-  'LB',
-  'ILB',
-  'OLB',
-  'DB',
-  'CB',
-  'S',
-  'K',
-  'P',
-  'LS',
-  'ATH',
-];
+export function isStaffRole(role: TeamRolle | null | undefined): boolean {
+  return role === 'TEAM_ADMIN' || role === 'STAFF';
+}
+
+export function normalizeLegacyRole(raw: unknown): TeamRolle {
+  const val = String(raw ?? '').toUpperCase();
+  if (val === 'TEAM_ADMIN') return 'TEAM_ADMIN';
+  if (val === 'STAFF' || val === 'COACH') return 'STAFF';
+  return 'MEMBER';
+}
+
+export function normalizeLegacyStatus(raw: unknown): MitgliedschaftStatus {
+  const val = String(raw ?? '').toUpperCase();
+  if (val === 'SUSPENDED') return 'SUSPENDED';
+  if (val === 'PENDING' || val === 'WARTET_AUF_FREIGABE') return 'PENDING';
+  return 'ACTIVE';
+}
+
+export interface AttendanceGroup {
+  teamId: string;
+  slug: string;
+  label: string;
+  createdAt?: string;
+}
+
+export interface AttendanceSeason {
+  teamId: string;
+  seasonKey: string;
+  label: string;
+  isActive: boolean;
+  createdAt?: string;
+}
 
 export interface RosterMember {
   userUuid: string;
   vollerName: string;
   benutzername: string;
   rolle: TeamRolle;
-  units: SpielerUnit[];
+  groups: string[];
   position: string;
   trikotNummer: string;
-  status: 'AKTIV' | 'WARTET_AUF_FREIGABE';
+  status: MitgliedschaftStatus;
 }
 
 export interface TeamAttendanceSettings {
@@ -67,7 +74,7 @@ export interface UserAttendanceSettings {
 
 export interface EventTargetCriteria {
   targetAll: boolean;
-  targetUnits: SpielerUnit[];
+  targetGroups: string[];
   targetPositions: string[];
   targetRoles: TeamRolle[];
   targetUserUuids: string[];
@@ -81,23 +88,22 @@ export interface EventAttachment {
   title: string;
   url: string;
   coreAttachmentId: string | null;
+  storageKey: string | null;
+  fileSizeBytes: number | null;
   mimeType: string | null;
   createdBy: string;
   createdAt: string;
 }
 
 /**
- * Vorbereitete Adapter-Schnittstelle für das kommende Core-SDK-Attachment-Modul.
- * Ermöglicht sofortige Link-Anhänge und nahtlose Erweiterung um Core-Datei-Uploads.
+ * Adapter-Schnittstelle für Web-Links und Core-Storage-Datei-Anhänge (SDK v2.0 `ctx.storage`).
  */
 export interface CoreAttachmentBridgeAdapter {
-  readonly isCoreAttachmentModuleAvailable: boolean;
+  readonly isStorageAvailable: boolean;
   listForEvent(eventId: string): Promise<EventAttachment[]>;
   addLink(eventId: string, input: { title: string; url: string }): Promise<EventAttachment>;
-  attachCoreReference?(
-    eventId: string,
-    input: { coreAttachmentId: string; title: string; mimeType?: string }
-  ): Promise<EventAttachment>;
+  uploadFile(eventId: string, file: File, title?: string): Promise<EventAttachment>;
+  getDownloadUrl(eventId: string, attachmentId: string): Promise<{ url: string; expiresIn: number }>;
   remove(eventId: string, attachmentId: string): Promise<void>;
 }
 
@@ -189,7 +195,7 @@ export interface PlayerAttendanceStat {
   vollerName: string;
   trikotNummer: string;
   position: string;
-  units: SpielerUnit[];
+  groups: string[];
   rolle: TeamRolle;
   invitedCount: number;
   presentCount: number;
@@ -207,7 +213,7 @@ export interface PlayerAttendanceStat {
 
 export interface GroupAttendanceStat {
   groupKey: string;
-  groupType: 'UNIT' | 'POSITION';
+  groupType: 'GROUP' | 'POSITION';
   memberCount: number;
   invitedSlots: number;
   presentSlots: number;
@@ -221,7 +227,7 @@ export interface StatsReport {
   toIso: string | null;
   totalEventsEvaluated: number;
   players: PlayerAttendanceStat[];
-  byUnit: GroupAttendanceStat[];
+  byGroup: GroupAttendanceStat[];
   byPosition: GroupAttendanceStat[];
 }
 

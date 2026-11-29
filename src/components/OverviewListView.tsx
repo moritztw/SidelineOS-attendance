@@ -33,6 +33,7 @@ export function OverviewListView({
   nextTeamEvent,
   liveCheckinEnabled,
   isStaff,
+  isReadOnly = false,
   busyRsvp,
   locale = 'de',
   getEventHref,
@@ -46,6 +47,7 @@ export function OverviewListView({
   nextTeamEvent: EventSummaryView | null;
   liveCheckinEnabled: boolean;
   isStaff: boolean;
+  isReadOnly?: boolean;
   busyRsvp: boolean;
   locale?: string;
   getEventHref?: (eventId: string) => string;
@@ -192,6 +194,17 @@ export function OverviewListView({
               <SlidersHorizontal className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">{isEn ? 'Filter' : 'Filter'}</span>
             </button>
+
+            {isStaff && !isReadOnly && (
+              <button
+                type="button"
+                onClick={onCreateEvent}
+                className="min-h-[34px] px-3 py-2 rounded-lg bg-sl-accent hover:bg-sl-accent-hover text-xs font-semibold text-sl-accent-contrast inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{isEn ? 'New Event' : 'Neuer Termin'}</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -302,7 +315,7 @@ export function OverviewListView({
                   ? 'Try switching the time range or clearing your search.'
                   : 'Passe den Zeitraum oder die Suchfilter an, um weitere Termine zu sehen.'}
             </p>
-            {isStaff && events.length === 0 && (
+            {isStaff && !isReadOnly && events.length === 0 && (
               <button
                 type="button"
                 onClick={onCreateEvent}
@@ -319,6 +332,7 @@ export function OverviewListView({
             <FeaturedEventCard
               event={featuredEvent}
               busy={busyRsvp}
+              isReadOnly={isReadOnly}
               locale={locale}
               href={resolveHref(featuredEvent.id)}
               onSelectEvent={onSelectEvent}
@@ -331,6 +345,7 @@ export function OverviewListView({
                 key={ev.id}
                 event={ev}
                 busy={busyRsvp}
+                isReadOnly={isReadOnly}
                 locale={locale}
                 href={resolveHref(ev.id)}
                 onSelectEvent={onSelectEvent}
@@ -357,6 +372,7 @@ export function OverviewListView({
 function FeaturedEventCard({
   event,
   busy,
+  isReadOnly,
   locale,
   href,
   onSelectEvent,
@@ -364,6 +380,7 @@ function FeaturedEventCard({
 }: {
   event: EventSummaryView;
   busy: boolean;
+  isReadOnly: boolean;
   locale: string;
   href: string;
   onSelectEvent: (eventId: string) => void;
@@ -473,7 +490,7 @@ function FeaturedEventCard({
           {event.isInvited ? (
             <StatusSegmentedPicker
               value={myStatus}
-              disabled={!event.canRespond}
+              disabled={!event.canRespond || isReadOnly}
               busy={busy}
               size="sm"
               locale={locale}
@@ -494,6 +511,7 @@ function FeaturedEventCard({
 function CompactEventCard({
   event,
   busy,
+  isReadOnly,
   locale,
   href,
   onSelectEvent,
@@ -501,6 +519,7 @@ function CompactEventCard({
 }: {
   event: EventSummaryView;
   busy: boolean;
+  isReadOnly: boolean;
   locale: string;
   href: string;
   onSelectEvent: (eventId: string) => void;
@@ -582,7 +601,7 @@ function CompactEventCard({
             <div className="sm:w-[300px]">
               <StatusSegmentedPicker
                 value={myStatus}
-                disabled={!event.canRespond}
+                disabled={!event.canRespond || isReadOnly}
                 busy={busy}
                 size="sm"
                 locale={locale}

@@ -6,15 +6,16 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 const ROOT_DIR = path.resolve(import.meta.dirname, '..');
-const PORT = Number(process.env.PORT) || 3000;
+const PORT = Number(process.env.DEV_PORT) || 3000;
 const HOST = '0.0.0.0';
 
 const ALLOWED_ARTIFACTS = new Map([
-  ['/plugin.manifest.json', { file: 'plugin.manifest.json', contentType: 'application/json; charset=utf-8' }],
+  ['/plugin.json', { file: 'plugin.json', contentType: 'application/json; charset=utf-8' }],
   ['/dist/client.js', { file: 'dist/client.js', contentType: 'application/javascript; charset=utf-8' }],
   ['/dist/client.css', { file: 'dist/client.css', contentType: 'text/css; charset=utf-8' }],
   ['/dist/server.js', { file: 'dist/server.js', contentType: 'application/javascript; charset=utf-8' }],
   ['/migrations/001_init.sql', { file: 'migrations/001_init.sql', contentType: 'text/plain; charset=utf-8' }],
+  ['/migrations/002_sdk_v2.sql', { file: 'migrations/002_sdk_v2.sql', contentType: 'text/plain; charset=utf-8' }],
 ]);
 
 function escapeHtml(value) {
@@ -44,7 +45,7 @@ async function ensureBuilt() {
 }
 
 async function collectArtifactInfo() {
-  const manifestRaw = await fs.readFile(path.join(ROOT_DIR, 'plugin.manifest.json'), 'utf8');
+  const manifestRaw = await fs.readFile(path.join(ROOT_DIR, 'plugin.json'), 'utf8');
   const manifest = JSON.parse(manifestRaw);
   const files = [];
 
@@ -198,7 +199,7 @@ function renderIndexHtml(manifest, files) {
     <main class="container">
       <section class="card">
         <h1>${escapeHtml(manifest.name)}</h1>
-        <p>${escapeHtml(manifest.description || '')}</p>
+        <p>${escapeHtml(manifest.kurzbeschreibung || '')}</p>
         <div class="meta-grid">
           <div class="meta-item">
             <div class="meta-label">Plugin-ID</div>
@@ -213,8 +214,8 @@ function renderIndexHtml(manifest, files) {
             <div class="meta-val">SDK ${escapeHtml(manifest.sdkVersion)} · ${escapeHtml(manifest.minCoreVersion)}</div>
           </div>
           <div class="meta-item">
-            <div class="meta-label">DB-Präfix</div>
-            <div class="meta-val">${escapeHtml(manifest.dbPrefix)}</div>
+            <div class="meta-label">Scopes / Storage</div>
+            <div class="meta-val">${escapeHtml((manifest.navigation?.scopes || []).join(', '))}${manifest.storagePrefix ? ` · ${escapeHtml(manifest.storagePrefix)}` : ''}</div>
           </div>
         </div>
         <div class="badges">${permissionsHtml}</div>

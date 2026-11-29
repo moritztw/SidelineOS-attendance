@@ -1,10 +1,9 @@
-import type { SpielerUnit } from '@sidelineos/plugin-sdk';
-import {
-  FOOTBALL_POSITIONS,
-  type AttendanceStatus,
-  type EventParticipantView,
-  type EventTargetCriteria,
-  type RosterMember,
+import type {
+  AttendanceGroup,
+  AttendanceStatus,
+  EventParticipantView,
+  EventTargetCriteria,
+  RosterMember,
 } from '../types.ts';
 
 export function normalizePositionTokens(rawPosition: string | undefined | null): string[] {
@@ -15,21 +14,64 @@ export function normalizePositionTokens(rawPosition: string | undefined | null):
     .filter((part) => part.length > 0);
 }
 
+export function normalizeGroupKey(rawGroup: string | undefined | null): string {
+  return String(rawGroup ?? '')
+    .trim()
+    .toLowerCase();
+}
+
+export function collectAvailableGroups(
+  members: RosterMember[],
+  configuredGroups: AttendanceGroup[] = [],
+  userGroups: string[] = []
+): Array<{ key: string; label: string }> {
+  const map = new Map<string, string>();
+
+  for (const group of configuredGroups) {
+    const key = normalizeGroupKey(group.slug || group.label);
+    if (key) {
+      map.set(key, group.label.trim() || group.slug.trim());
+    }
+  }
+
+  for (const raw of userGroups) {
+    const trimmed = String(raw ?? '').trim();
+    const key = normalizeGroupKey(trimmed);
+    if (key && !map.has(key)) {
+      map.set(key, trimmed);
+    }
+  }
+
+  for (const member of members) {
+    for (const raw of member.groups ?? []) {
+      const trimmed = String(raw ?? '').trim();
+      const key = normalizeGroupKey(trimmed);
+      if (key && !map.has(key)) {
+        map.set(key, trimmed);
+      }
+    }
+  }
+
+  return Array.from(map.entries())
+    .map(([key, label]) => ({ key, label }))
+    .sort((a, b) => a.label.localeCompare(b.label, 'de'));
+}
+
 export function collectAvailablePositions(members: RosterMember[]): string[] {
-  const known = new Set<string>(FOOTBALL_POSITIONS);
+  const known = new Set<string>();
   for (const member of members) {
     for (const token of normalizePositionTokens(member.position)) {
       known.add(token);
     }
   }
-  return Array.from(known);
+  return Array.from(known).sort((a, b) => a.localeCompare(b, 'de'));
 }
 
 export function evaluateMemberInvitation(
   member: RosterMember,
   criteria: EventTargetCriteria
 ): boolean {
-  if (member.status !== 'AKTIV') {
+  if (member.status !== 'ACTIVE') {
     return false;
   }
 
@@ -45,12 +87,18 @@ export function evaluateMemberInvitation(
     return true;
   }
 
-  if (criteria.targetUnits.some((unit) => member.units.includes(unit))) {
-    return true;
+  if (criteria.targetGroups.length > 0) {
+    const wantedGroups = new Set(criteria.targetGroups.map(normalizeGroupKey).filter(Boolean));
+    const memberGroups = (member.groups ?? []).map(normalizeGroupKey).filter(Boolean);
+    if (memberGroups.some((g) => wantedGroups.has(g))) {
+      return true;
+    }
   }
 
   if (criteria.targetPositions.length > 0) {
-    const wanted = new Set(criteria.targetPositions.map((p) => p.trim().toUpperCase()).filter(Boolean));
+    const wanted = new Set(
+      criteria.targetPositions.map((p) => p.trim().toUpperCase()).filter(Boolean)
+    );
     const memberTokens = normalizePositionTokens(member.position);
     if (memberTokens.some((token) => wanted.has(token))) {
       return true;
@@ -71,9 +119,8 @@ export function resolveInvitedUserUuids(
     }
   }
   if (!criteria.targetAll) {
-    // Explizit ausgewählte Einzel-UUIDs auch dann erhalten, wenn Roster-Cache noch unvollständig ist
     const knownInactive = new Set(
-      members.filter((m) => m.status !== 'AKTIV').map((m) => m.userUuid)
+      members.filter((m) => m.status !== 'ACTIVE').map((m) => m.userUuid)
     );
     for (const uuid of criteria.targetUserUuids) {
       if (uuid && !knownInactive.has(uuid)) {
@@ -85,7 +132,7 @@ export function resolveInvitedUserUuids(
 }
 
 export interface ParticipantFilterOptions {
-  unit?: SpielerUnit | 'ALL';
+  group?: string | 'ALL';
   position?: string | 'ALL';
   status?: AttendanceStatus | 'UNANSWERED' | 'ALL';
   query?: string;
@@ -96,11 +143,13 @@ export function filterParticipants(
   filters: ParticipantFilterOptions
 ): EventParticipantView[] {
   const normalizedQuery = (filters.query ?? '').trim().toLowerCase();
+  const normalizedGroup = filters.group && filters.group !== 'ALL' ? normalizeGroupKey(filters.group) : 'ALL';
   const normalizedPos = (filters.position ?? 'ALL').trim().toUpperCase();
 
   return participants.filter((entry) => {
-    if (filters.unit && filters.unit !== 'ALL') {
-      if (!entry.member.units.includes(filters.unit)) {
+    if (normalizedGroup !== 'ALL') {
+      const memberGroups = (entry.member.groups ?? []).map(normalizeGroupKey);
+      if (!memberGroups.includes(normalizedGroup)) {
         return false;
       }
     }
@@ -122,7 +171,8 @@ export function filterParticipants(
 
     if (normalizedQuery) {
       const jerseyWithHash = entry.member.trikotNummer ? `#${entry.member.trikotNummer}` : '';
-      const haystack = `${entry.member.vollerName} ${entry.member.benutzername} ${entry.member.position} ${entry.member.trikotNummer} ${jerseyWithHash}`.toLowerCase();
+      const groupStr = (entry.member.groups ?? []).join(' ');
+      const haystack = `${entry.member.vollerName} ${entry.member.benutzername} ${entry.member.position} ${groupStr} ${entry.member.trikotNummer} ${jerseyWithHash}`.toLowerCase();
       if (!haystack.includes(normalizedQuery)) {
         return false;
       }

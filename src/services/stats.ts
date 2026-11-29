@@ -1,4 +1,3 @@
-import type { SpielerUnit } from '@sidelineos/plugin-sdk';
 import type {
   AttendanceCheckIn,
   AttendanceEvent,
@@ -8,7 +7,7 @@ import type {
   RosterMember,
   StatsReport,
 } from '../types.ts';
-import { normalizePositionTokens } from './targeting.ts';
+import { normalizeGroupKey, normalizePositionTokens } from './targeting.ts';
 
 function roundRate(numerator: number, denominator: number): number {
   if (denominator <= 0) return 0;
@@ -49,7 +48,7 @@ export function calculateStatsReport(params: {
     }
   }
 
-  const activeRoster = params.roster.filter((m) => m.status === 'AKTIV');
+  const activeRoster = params.roster.filter((m) => m.status === 'ACTIVE');
 
   const players: PlayerAttendanceStat[] = activeRoster.map((member) => {
     let invitedCount = 0;
@@ -96,7 +95,7 @@ export function calculateStatsReport(params: {
       vollerName: member.vollerName,
       trikotNummer: member.trikotNummer,
       position: member.position,
-      units: member.units,
+      groups: member.groups ?? [],
       rolle: member.rolle,
       invitedCount,
       presentCount,
@@ -113,32 +112,57 @@ export function calculateStatsReport(params: {
     };
   });
 
-  players.sort((a, b) => b.attendanceRatePercent - a.attendanceRatePercent || a.vollerName.localeCompare(b.vollerName));
+  players.sort(
+    (a, b) =>
+      b.attendanceRatePercent - a.attendanceRatePercent ||
+      a.vollerName.localeCompare(b.vollerName)
+  );
 
-  const unitKeys: SpielerUnit[] = ['OFFENSE', 'DEFENSE', 'SPECIAL_TEAMS'];
-  const byUnit: GroupAttendanceStat[] = unitKeys.map((unitKey) => {
-    const groupPlayers = players.filter((p) => p.units.includes(unitKey));
-    const invitedSlots = groupPlayers.reduce((sum, p) => sum + p.invitedCount, 0);
-    const presentSlots = groupPlayers.reduce((sum, p) => sum + p.presentCount, 0);
-    const inactiveSlots = groupPlayers.reduce((sum, p) => sum + p.inactiveCount, 0);
-    const absentSlots = groupPlayers.reduce((sum, p) => sum + p.absentCount, 0);
-    return {
-      groupKey: unitKey,
-      groupType: 'UNIT',
-      memberCount: groupPlayers.length,
-      invitedSlots,
-      presentSlots,
-      inactiveSlots,
-      absentSlots,
-      attendanceRatePercent: roundRate(presentSlots, invitedSlots),
-    };
-  });
+  const groupBuckets = new Map<string, { label: string; members: PlayerAttendanceStat[] }>();
+  for (const player of players) {
+    const uniqueGroups = new Map<string, string>();
+    for (const raw of player.groups) {
+      const trimmed = raw.trim();
+      const key = normalizeGroupKey(trimmed);
+      if (key && !uniqueGroups.has(key)) {
+        uniqueGroups.set(key, trimmed);
+      }
+    }
+    for (const [key, label] of uniqueGroups.entries()) {
+      const existing = groupBuckets.get(key) ?? { label, members: [] };
+      existing.members.push(player);
+      groupBuckets.set(key, existing);
+    }
+  }
+
+  const byGroup: GroupAttendanceStat[] = Array.from(groupBuckets.values())
+    .map(({ label, members: groupPlayers }) => {
+      const invitedSlots = groupPlayers.reduce((sum, p) => sum + p.invitedCount, 0);
+      const presentSlots = groupPlayers.reduce((sum, p) => sum + p.presentCount, 0);
+      const inactiveSlots = groupPlayers.reduce((sum, p) => sum + p.inactiveCount, 0);
+      const absentSlots = groupPlayers.reduce((sum, p) => sum + p.absentCount, 0);
+      return {
+        groupKey: label,
+        groupType: 'GROUP' as const,
+        memberCount: groupPlayers.length,
+        invitedSlots,
+        presentSlots,
+        inactiveSlots,
+        absentSlots,
+        attendanceRatePercent: roundRate(presentSlots, invitedSlots),
+      };
+    })
+    .sort(
+      (a, b) =>
+        b.attendanceRatePercent - a.attendanceRatePercent ||
+        a.groupKey.localeCompare(b.groupKey, 'de')
+    );
 
   const positionBuckets = new Map<string, PlayerAttendanceStat[]>();
   for (const player of players) {
     const tokens = normalizePositionTokens(player.position);
-    const keys = tokens.length > 0 ? tokens : ['OHNE_POSITION'];
-    for (const pos of keys) {
+    if (tokens.length === 0) continue;
+    for (const pos of tokens) {
       const existing = positionBuckets.get(pos) ?? [];
       existing.push(player);
       positionBuckets.set(pos, existing);
@@ -162,14 +186,18 @@ export function calculateStatsReport(params: {
         attendanceRatePercent: roundRate(presentSlots, invitedSlots),
       };
     })
-    .sort((a, b) => b.attendanceRatePercent - a.attendanceRatePercent || a.groupKey.localeCompare(b.groupKey));
+    .sort(
+      (a, b) =>
+        b.attendanceRatePercent - a.attendanceRatePercent ||
+        a.groupKey.localeCompare(b.groupKey, 'de')
+    );
 
   return {
     fromIso: params.fromIso ?? null,
     toIso: params.toIso ?? null,
     totalEventsEvaluated: filteredEvents.length,
     players,
-    byUnit,
+    byGroup,
     byPosition,
   };
 }
@@ -187,7 +215,7 @@ export function buildStatsCsv(players: PlayerAttendanceStat[]): string {
     'Name',
     'Nummer',
     'Position',
-    'Units',
+    'Gruppen',
     'Rolle',
     'Eingeladen',
     'Anwesend',
@@ -206,7 +234,7 @@ export function buildStatsCsv(players: PlayerAttendanceStat[]): string {
       p.vollerName,
       p.trikotNummer,
       p.position,
-      p.units.join('|'),
+      p.groups.join('|'),
       p.rolle,
       p.invitedCount,
       p.presentCount,

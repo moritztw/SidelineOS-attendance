@@ -1,17 +1,22 @@
 import type { TeamRolle } from '@sidelineos/plugin-sdk';
+import { isStaffRole } from '../types.ts';
 
 export interface CutoffEvaluation {
   allowed: boolean;
   lockedForPlayers: boolean;
   deadlineAt: string;
-  reason: 'OPEN' | 'STAFF_OVERRIDE' | 'DEADLINE_PASSED' | 'NOT_INVITED';
+  reason: 'OPEN' | 'STAFF_OVERRIDE' | 'DEADLINE_PASSED' | 'NOT_INVITED' | 'READ_ONLY';
 }
 
 export function getEffectiveCutoffMinutes(
   cutoffMinutesOverride: number | null | undefined,
   defaultCutoffMinutes: number
 ): number {
-  if (typeof cutoffMinutesOverride === 'number' && Number.isFinite(cutoffMinutesOverride) && cutoffMinutesOverride >= 0) {
+  if (
+    typeof cutoffMinutesOverride === 'number' &&
+    Number.isFinite(cutoffMinutesOverride) &&
+    cutoffMinutesOverride >= 0
+  ) {
     return Math.floor(cutoffMinutesOverride);
   }
   return Math.max(0, Math.floor(defaultCutoffMinutes));
@@ -31,6 +36,7 @@ export function canEditRsvp(params: {
   cutoffMinutes: number;
   teamRolle: TeamRolle;
   isInvited: boolean;
+  isReadOnly?: boolean;
   now?: Date;
 }): CutoffEvaluation {
   const deadlineAt = getCutoffDeadlineIso(params.startsAtIso, params.cutoffMinutes);
@@ -38,7 +44,16 @@ export function canEditRsvp(params: {
   const nowMs = (params.now ?? new Date()).getTime();
   const lockedForPlayers = Number.isFinite(deadlineMs) ? nowMs >= deadlineMs : false;
 
-  if (!params.isInvited && params.teamRolle === 'PLAYER') {
+  if (params.isReadOnly) {
+    return {
+      allowed: false,
+      lockedForPlayers: true,
+      deadlineAt,
+      reason: 'READ_ONLY',
+    };
+  }
+
+  if (!params.isInvited && params.teamRolle === 'MEMBER') {
     return {
       allowed: false,
       lockedForPlayers,
@@ -47,7 +62,7 @@ export function canEditRsvp(params: {
     };
   }
 
-  if (params.teamRolle === 'TEAM_ADMIN' || params.teamRolle === 'COACH') {
+  if (isStaffRole(params.teamRolle)) {
     return {
       allowed: true,
       lockedForPlayers,

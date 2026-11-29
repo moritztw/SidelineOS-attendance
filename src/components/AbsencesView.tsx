@@ -36,6 +36,7 @@ export function AbsencesView({
   roster,
   currentUserUuid,
   isStaff,
+  isReadOnly = false,
   locale = 'de',
   onCreateAbsence,
   onDeleteAbsence,
@@ -44,6 +45,7 @@ export function AbsencesView({
   roster: RosterMember[];
   currentUserUuid: string;
   isStaff: boolean;
+  isReadOnly?: boolean;
   locale?: string;
   onCreateAbsence: (payload: {
     reasonType: AbsenceReasonType;
@@ -68,7 +70,7 @@ export function AbsencesView({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!startsOn || !endsOn) return;
+    if (isReadOnly || !startsOn || !endsOn) return;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -97,7 +99,6 @@ export function AbsencesView({
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-      {/* Linke Spalte: Langzeitabwesenheit erfassen */}
       <section className="lg:col-span-5 rounded-xl border border-sl-border bg-sl-surface p-6 space-y-5">
         <header className="space-y-1">
           <h2 className="text-lg font-semibold text-sl-heading">
@@ -110,6 +111,14 @@ export function AbsencesView({
           </p>
         </header>
 
+        {isReadOnly && (
+          <p className="text-xs text-sl-warning-text">
+            {isEn
+              ? 'This team is archived. Creating or deleting absences is disabled.'
+              : 'Dieses Team ist archiviert. Abwesenheiten können im Nur-Lese-Modus nicht bearbeitet werden.'}
+          </p>
+        )}
+
         <form onSubmit={handleSubmit} className="space-y-4">
           {isStaff && (
             <label className="block space-y-1.5 text-xs text-sl-muted">
@@ -117,13 +126,14 @@ export function AbsencesView({
                 {isEn ? 'Team Member' : 'Mitglied'}
               </span>
               <select
+                disabled={isReadOnly}
                 value={targetUserUuid}
                 onChange={(e) => setTargetUserUuid(e.target.value)}
-                className="w-full min-h-[38px] px-3 py-2 text-xs rounded-lg border border-sl-border bg-sl-canvas text-sl-heading"
+                className="w-full min-h-[38px] px-3 py-2 text-xs rounded-lg border border-sl-border bg-sl-canvas text-sl-heading disabled:opacity-50"
               >
                 <option value={currentUserUuid}>{isEn ? 'Myself' : 'Für mich selbst'}</option>
                 {roster
-                  .filter((m) => m.status === 'AKTIV' && m.userUuid !== currentUserUuid)
+                  .filter((m) => m.status === 'ACTIVE' && m.userUuid !== currentUserUuid)
                   .map((m) => (
                     <option key={m.userUuid} value={m.userUuid}>
                       {m.vollerName}
@@ -146,8 +156,9 @@ export function AbsencesView({
                   <button
                     key={type}
                     type="button"
+                    disabled={isReadOnly}
                     onClick={() => setReasonType(type)}
-                    className={`min-h-[60px] px-2.5 py-2.5 rounded-xl border text-xs font-medium flex flex-col items-center justify-center gap-1.5 transition-colors ${
+                    className={`min-h-[60px] px-2.5 py-2.5 rounded-xl border text-xs font-medium flex flex-col items-center justify-center gap-1.5 transition-colors disabled:opacity-50 ${
                       active
                         ? 'border-sl-accent bg-sl-accent/15 text-sl-accent ring-1 ring-sl-accent/40'
                         : 'border-sl-border bg-sl-canvas text-sl-primary hover:border-sl-border-strong hover:text-sl-heading'
@@ -169,10 +180,11 @@ export function AbsencesView({
               <input
                 type="date"
                 required
+                disabled={isReadOnly}
                 value={startsOn}
                 onChange={(e) => setStartsOn(e.target.value)}
                 aria-label={isEn ? 'Start date' : 'Startdatum'}
-                className="w-full min-h-[38px] px-3 py-2 text-xs font-mono tabular-nums rounded-lg border border-sl-border bg-sl-canvas text-sl-heading"
+                className="w-full min-h-[38px] px-3 py-2 text-xs font-mono tabular-nums rounded-lg border border-sl-border bg-sl-canvas text-sl-heading disabled:opacity-50"
               />
             </label>
 
@@ -183,10 +195,11 @@ export function AbsencesView({
               <input
                 type="date"
                 required
+                disabled={isReadOnly}
                 value={endsOn}
                 onChange={(e) => setEndsOn(e.target.value)}
                 aria-label={isEn ? 'End date' : 'Enddatum'}
-                className="w-full min-h-[38px] px-3 py-2 text-xs font-mono tabular-nums rounded-lg border border-sl-border bg-sl-canvas text-sl-heading"
+                className="w-full min-h-[38px] px-3 py-2 text-xs font-mono tabular-nums rounded-lg border border-sl-border bg-sl-canvas text-sl-heading disabled:opacity-50"
               />
             </label>
           </div>
@@ -197,16 +210,17 @@ export function AbsencesView({
             </span>
             <textarea
               rows={2}
+              disabled={isReadOnly}
               value={reasonText}
               onChange={(e) => setReasonText(e.target.value)}
               placeholder={isEn ? 'e.g. Summer vacation, knee rehab…' : 'z. B. Sommerurlaub, Reha…'}
-              className="w-full px-3 py-2 text-xs rounded-lg border border-sl-border bg-sl-canvas text-sl-heading placeholder:text-sl-subtle focus:outline-none focus:border-sl-accent resize-y"
+              className="w-full px-3 py-2 text-xs rounded-lg border border-sl-border bg-sl-canvas text-sl-heading placeholder:text-sl-subtle focus:outline-none focus:border-sl-accent resize-y disabled:opacity-50"
             />
           </label>
 
           <button
             type="submit"
-            disabled={busy || !startsOn || !endsOn}
+            disabled={isReadOnly || busy || !startsOn || !endsOn}
             className="w-full min-h-[42px] px-4 py-2.5 rounded-lg bg-sl-accent hover:bg-sl-accent-hover text-xs font-semibold text-sl-accent-contrast inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-45"
           >
             <Plus className="w-4 h-4" />
@@ -218,7 +232,6 @@ export function AbsencesView({
         {error && <p className="text-xs text-sl-danger-text">{error}</p>}
       </section>
 
-      {/* Rechte Spalte: Hinterlegte Abwesenheitszeiträume */}
       <section className="lg:col-span-7 rounded-xl border border-sl-border bg-sl-surface overflow-hidden">
         <div className="px-5 py-4 border-b border-sl-border flex items-center justify-between gap-3">
           <div>
@@ -254,7 +267,7 @@ export function AbsencesView({
               const ownerName = memberNameMap.get(abs.userUuid) ?? abs.userUuid;
               const meta = REASON_META[abs.reasonType] ?? REASON_META.PERSONAL;
               const Icon = meta.Icon;
-              const canDelete = isStaff || abs.userUuid === currentUserUuid;
+              const canDelete = !isReadOnly && (isStaff || abs.userUuid === currentUserUuid);
 
               return (
                 <li

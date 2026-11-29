@@ -11,6 +11,7 @@ import {
 } from '../src/services/routing.ts';
 import { buildStatsCsv, calculateStatsReport } from '../src/services/stats.ts';
 import {
+  collectAvailableGroups,
   collectAvailablePositions,
   evaluateMemberInvitation,
   filterParticipants,
@@ -30,80 +31,93 @@ const ROSTER: RosterMember[] = [
     userUuid: 'u-qb',
     vollerName: 'Max Mustermann',
     benutzername: 'mmustermann',
-    rolle: 'PLAYER',
-    units: ['OFFENSE'],
+    rolle: 'MEMBER',
+    groups: ['offense'],
     position: 'QB',
     trikotNummer: '12',
-    status: 'AKTIV',
+    status: 'ACTIVE',
   },
   {
     userUuid: 'u-lb',
     vollerName: 'Lukas Weber',
     benutzername: 'lweber',
-    rolle: 'PLAYER',
-    units: ['DEFENSE', 'SPECIAL_TEAMS'],
+    rolle: 'MEMBER',
+    groups: ['defense', 'special-teams'],
     position: 'OLB',
     trikotNummer: '54',
-    status: 'AKTIV',
+    status: 'ACTIVE',
   },
   {
-    userUuid: 'u-coach',
+    userUuid: 'u-staff',
     vollerName: 'Coach Klein',
     benutzername: 'cklein',
-    rolle: 'COACH',
-    units: ['DEFENSE'],
+    rolle: 'STAFF',
+    groups: ['defense'],
     position: 'DC',
     trikotNummer: '',
-    status: 'AKTIV',
+    status: 'ACTIVE',
   },
   {
     userUuid: 'u-pending',
     vollerName: 'Wartend',
     benutzername: 'wartend',
-    rolle: 'PLAYER',
-    units: ['OFFENSE'],
+    rolle: 'MEMBER',
+    groups: ['offense'],
     position: 'WR',
     trikotNummer: '88',
-    status: 'WARTET_AUF_FREIGABE',
+    status: 'PENDING',
   },
 ];
 
-test('Zielgruppen-Auflösung über Units, Positionen, Rollen und Einzelpersonen', () => {
+test('Zielgruppen-Auflösung über dynamische Gruppen, Positionen, Rollen und Einzelpersonen', () => {
   const defenseCriteria = {
     targetAll: false,
-    targetUnits: ['DEFENSE' as const],
+    targetGroups: ['defense'],
     targetPositions: [],
     targetRoles: [],
     targetUserUuids: [],
   };
-  assert.deepEqual(resolveInvitedUserUuids(ROSTER, defenseCriteria), ['u-lb', 'u-coach']);
+  assert.deepEqual(resolveInvitedUserUuids(ROSTER, defenseCriteria), ['u-lb', 'u-staff']);
 
   const qbCriteria = {
     targetAll: false,
-    targetUnits: [],
+    targetGroups: [],
     targetPositions: ['QB'],
     targetRoles: [],
     targetUserUuids: [],
   };
   assert.deepEqual(resolveInvitedUserUuids(ROSTER, qbCriteria), ['u-qb']);
 
-  // Wartende Mitglieder werden nicht eingeladen, auch bei targetAll = true
+  // Wartende Mitglieder (PENDING) werden nicht eingeladen, auch bei targetAll = true
   const allActive = resolveInvitedUserUuids(ROSTER, {
     targetAll: true,
-    targetUnits: [],
+    targetGroups: [],
     targetPositions: [],
     targetRoles: [],
     targetUserUuids: [],
   });
-  assert.deepEqual(allActive, ['u-qb', 'u-lb', 'u-coach']);
+  assert.deepEqual(allActive, ['u-qb', 'u-lb', 'u-staff']);
   assert.equal(evaluateMemberInvitation(ROSTER[3], { ...qbCriteria, targetAll: true }), false);
 
+  // Sportart-agnostische Positionen und Gruppen werden rein aus den Daten gesammelt
   const positions = collectAvailablePositions(ROSTER);
-  assert.ok(positions.includes('QB'));
-  assert.ok(positions.includes('DC'));
+  assert.deepEqual(positions, ['DC', 'OLB', 'QB', 'WR']);
+
+  const groups = collectAvailableGroups(
+    ROSTER,
+    [{ teamId: 't1', slug: 'torwart', label: 'Torwart' }],
+    ['u19']
+  );
+  const groupKeys = groups.map((g) => g.key);
+  const groupLabels = groups.map((g) => g.label);
+  assert.ok(groupKeys.includes('defense'));
+  assert.ok(groupKeys.includes('offense'));
+  assert.ok(groupKeys.includes('torwart'));
+  assert.ok(groupLabels.includes('Torwart'));
+  assert.ok(groupKeys.includes('u19'));
 });
 
-test('Teilnehmer-Filterung nach Unit, Position, Status und Suchtext', () => {
+test('Teilnehmer-Filterung nach Gruppe, Position, Status und Suchtext', () => {
   const participants = [
     { member: ROSTER[0], response: null, checkin: null },
     {
@@ -124,13 +138,13 @@ test('Teilnehmer-Filterung nach Unit, Position, Status und Suchtext', () => {
     },
   ];
 
-  assert.equal(filterParticipants(participants, { unit: 'DEFENSE' }).length, 1);
+  assert.equal(filterParticipants(participants, { group: 'defense' }).length, 1);
   assert.equal(filterParticipants(participants, { position: 'QB' }).length, 1);
   assert.equal(filterParticipants(participants, { status: 'UNANSWERED' }).length, 1);
   assert.equal(filterParticipants(participants, { query: '#54' }).length, 1);
 });
 
-test('Cut-Off-Fristen sperren Spieler nach Fristablauf, erlauben aber Coach-Override', () => {
+test('Cut-Off-Fristen sperren MEMBER nach Fristablauf, erlauben STAFF-Override und respektieren Read-Only', () => {
   const effective = getEffectiveCutoffMinutes(null, 240);
   assert.equal(effective, 240);
   assert.equal(getEffectiveCutoffMinutes(60, 240), 60);
@@ -143,7 +157,7 @@ test('Cut-Off-Fristen sperren Spieler nach Fristablauf, erlauben aber Coach-Over
     canEditRsvp({
       startsAtIso,
       cutoffMinutes: 240,
-      teamRolle: 'PLAYER',
+      teamRolle: 'MEMBER',
       isInvited: true,
       now: beforeDeadline,
     }).allowed,
@@ -153,28 +167,39 @@ test('Cut-Off-Fristen sperren Spieler nach Fristablauf, erlauben aber Coach-Over
   const locked = canEditRsvp({
     startsAtIso,
     cutoffMinutes: 240,
-    teamRolle: 'PLAYER',
+    teamRolle: 'MEMBER',
     isInvited: true,
     now: afterDeadline,
   });
   assert.equal(locked.allowed, false);
   assert.equal(locked.reason, 'DEADLINE_PASSED');
 
-  const coachOverride = canEditRsvp({
+  const staffOverride = canEditRsvp({
     startsAtIso,
     cutoffMinutes: 240,
-    teamRolle: 'COACH',
+    teamRolle: 'STAFF',
     isInvited: true,
     now: afterDeadline,
   });
-  assert.equal(coachOverride.allowed, true);
-  assert.equal(coachOverride.reason, 'STAFF_OVERRIDE');
+  assert.equal(staffOverride.allowed, true);
+  assert.equal(staffOverride.reason, 'STAFF_OVERRIDE');
+
+  const archivedLocked = canEditRsvp({
+    startsAtIso,
+    cutoffMinutes: 240,
+    teamRolle: 'TEAM_ADMIN',
+    isInvited: true,
+    isReadOnly: true,
+    now: beforeDeadline,
+  });
+  assert.equal(archivedLocked.allowed, false);
+  assert.equal(archivedLocked.reason, 'READ_ONLY');
 
   assert.equal(
     canEditRsvp({
       startsAtIso,
       cutoffMinutes: 240,
-      teamRolle: 'PLAYER',
+      teamRolle: 'MEMBER',
       isInvited: false,
       now: beforeDeadline,
     }).reason,
@@ -212,7 +237,7 @@ test('Langzeitabwesenheiten gleichen Datumsgrenzen sauber ab', () => {
   assert.equal(findMatchingAbsenceForEvent('2026-08-05T18:00:00.000Z', [absence])?.id, 'abs-1');
 });
 
-test('Statistik-Berechnung berücksichtigt ausschließlich eingeladene Termine und exportiert CSV', () => {
+test('Statistik-Berechnung berücksichtigt ausschließlich eingeladene Termine, gruppiert dynamisch und exportiert CSV', () => {
   const events: AttendanceEvent[] = [
     {
       id: 'e1',
@@ -227,12 +252,12 @@ test('Statistik-Berechnung berücksichtigt ausschließlich eingeladene Termine u
       endsAt: '2026-06-01T20:00:00.000Z',
       cutoffMinutesOverride: null,
       targetAll: true,
-      targetUnits: [],
+      targetGroups: [],
       targetPositions: [],
       targetRoles: [],
       targetUserUuids: [],
       invitedUserUuids: ['u-qb', 'u-lb'],
-      createdBy: 'u-coach',
+      createdBy: 'u-staff',
       createdAt: '',
       updatedAt: '',
     },
@@ -249,12 +274,12 @@ test('Statistik-Berechnung berücksichtigt ausschließlich eingeladene Termine u
       endsAt: '2026-06-03T19:00:00.000Z',
       cutoffMinutesOverride: null,
       targetAll: false,
-      targetUnits: ['DEFENSE'],
+      targetGroups: ['defense'],
       targetPositions: [],
       targetRoles: [],
       targetUserUuids: [],
       invitedUserUuids: ['u-lb'],
-      createdBy: 'u-coach',
+      createdBy: 'u-staff',
       createdAt: '',
       updatedAt: '',
     },
@@ -316,7 +341,12 @@ test('Statistik-Berechnung berücksichtigt ausschließlich eingeladene Termine u
   assert.equal(lbStat.attendanceRatePercent, 50);
   assert.equal(lbStat.activeOrSidelineRatePercent, 100);
 
+  const defenseGroup = report.byGroup.find((g) => g.groupKey === 'defense');
+  assert.ok(defenseGroup);
+  assert.equal(defenseGroup.invitedSlots, 2);
+
   const csv = buildStatsCsv(report.players);
+  assert.match(csv, /Gruppen/);
   assert.match(csv, /Max Mustermann/);
   assert.match(csv, /100\.0/);
 });
@@ -344,17 +374,16 @@ test('Erinnerungs-Logik findet fällige offene Einladungen ohne Doppelversand', 
     endsAt: '2026-07-10T20:00:00.000Z',
     cutoffMinutesOverride: null,
     targetAll: true,
-    targetUnits: [],
+    targetGroups: [],
     targetPositions: [],
     targetRoles: [],
     targetUserUuids: [],
     invitedUserUuids: ['u-qb', 'u-lb'],
-    createdBy: 'u-coach',
+    createdBy: 'u-staff',
     createdAt: '',
     updatedAt: '',
   };
 
-  // Cutoff ist 14:00Z; 12h vorher (02:00Z) liegt im 24h-Vorlauf-Fenster
   const now = new Date('2026-07-10T02:00:00.000Z');
   const userSettingsMap = new Map<string, UserAttendanceSettings>([
     [
@@ -417,4 +446,3 @@ test('Deep-Link-Routing für Termindetails erzeugt Core-kompatible URLs und übe
   });
   assert.equal(backUrl, '/modules/attendance/calendar?foo=bar');
 });
-

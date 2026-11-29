@@ -1,43 +1,41 @@
 # SidelineOS-attendance
 
-Anwesenheits-, Kalender- und Verfügbarkeits-Plugin für **[SidelineOS-Core](https://github.com/moritztw/SidelineOS-core)** (SDK `v1.0`, kompatibel mit Semantik-Tokens `sl-*`, Themes und Team-Akzentfarben ab `v0.1.0-beta.2`).
+Anwesenheits-, Kalender- und Verfügbarkeits-Plugin für **[SidelineOS-Core](https://github.com/moritztw/SidelineOS-core)** (SDK `v2.0`, kompatibel ab Core `v0.2.0` inkl. 4-Schichten-Navigation, sportart-agnostischer Rollen & Gruppen, Team-Archivierung/Read-Only-Modus, Storage-API und Semantik-Tokens `sl-*`).
 
 ## Funktionsumfang
 
-- **Eigenes Event- & Kalendermodul:** Einzeltermine und Serientermine (erzeugen eigenständige Einzeltermine gemäß Einzeltermin-Pflicht).
-- **Zielgruppen-Einladungen & Sichtbarkeit:** Adressierung über Core-Units (`OFFENSE`, `DEFENSE`, `SPECIAL_TEAMS`), spezifische Positionen (`QB`, `OL`, `LB`, `DB`, …), Team-Rollen sowie Einzelpersonen. Team-Admins wählen zwischen transparenter Ansicht für Nicht-Eingeladene oder vollständigem Ausblenden.
-- **4-Stufen-Statusmodell & Kommentar:** `PRESENT` (Anwesend), `INACTIVE` (Inaktiv auf dem Platz), `UNCERTAIN` (Unsicher), `ABSENT` (Abwesend) inkl. Freitext-Anmerkung.
+- **Eigenes Event- & Kalendermodul:** Einzeltermine und Serientermine (erzeugen eigenständige Einzeltermine gemäß Einzeltermin-Pflicht), eigenständige Plugin-Saisons (`mod_attendance_seasons`) sowie Deep-Links (`/modules/attendance/<ansicht>?event=<id>`).
+- **Zielgruppen-Einladungen & Sichtbarkeit:** Adressierung über dynamische, sportart-agnostische Gruppen (`ctx.userGroups` & plugin-verwaltete Gruppen), optionale Positions-Metadaten, Team-Rollen (`TEAM_ADMIN`, `STAFF`, `MEMBER`) sowie Einzelpersonen. Team-Admins wählen zwischen transparenter Ansicht für Nicht-Eingeladene oder vollständigem Ausblenden.
+- **4-Stufen-Statusmodell & Kommentar:** `PRESENT` (Anwesend), `INACTIVE` (Inaktiv vor Ort), `UNCERTAIN` (Unsicher), `ABSENT` (Abwesend) inkl. Freitext-Anmerkung.
 - **Langzeitabwesenheiten:** Zeiträume (Urlaub, Verletzung, Privat) setzen zukünftige eingeladene Termine automatisch auf `ABSENT`, solange kein manueller Override am Einzeltermin gesetzt wird.
-- **Fristen & Datenschutz:** Globale Standard-Rückmeldefrist mit Einzeltermin-Override sowie Team-Admin-Steuerung, ob Abmeldegründe und Status teamweit oder nur für Coaches/Staff sichtbar sind.
-- **Live-Check-In (Opt-In):** Touch-optimiertes Platzwerkzeug für Coaches zum Soll-vs-Ist-Abgleich.
-- **Statistiken & CSV-Export:** Beteiligungsquoten ausschließlich auf Basis eingeladener Termine, gruppiert nach Units und Positionen.
-- **Theme- & Token-Unterstützung:** Alle Oberflächen, Overlays, Settings-Panels und Widgets nutzen ausschließlich die semantischen Core-Design-Tokens (`sl-*` / `var(--sl-*)`) innerhalb von `.sl-attendance-scope` und passen sich nahtlos an Dark-, Light-, High-Contrast- und Team-Akzent-Themes an.
-- **Vorbereitete Core-SDK-Schnittstellen:**
-  - *Anhänge:* Sofort nutzbare Web-Links pro Termin sowie vorbereiteter `CoreAttachmentBridgeAdapter` (`CORE_ATTACHMENT`) für das kommende Core-Attachment-Modul.
-  - *Widgets:* Entkoppelte Komponenten `PlayerNextEventWidget` und `StaffResponseRateWidget` im `Übersicht`-Tab, vorbereitet für künftige Hub-Widget-Slots.
-  - *Cron / Erinnerungen:* `dispatchDueReminders` und `POST /reminders/dispatch` inkl. Idempotenz-Log zur Anbindung an die Core-Notification-API (`ctx.notifications.send`).
+- **Fristen, Datenschutz & Read-Only-Modus:** Globale Standard-Rückmeldefrist mit Einzeltermin-Override, Sichtbarkeitsregeln für Abmeldegründe sowie vollständige Unterstützung archivierter Teams (`ctx.isReadOnly`).
+- **Live-Check-In (Opt-In):** Touch-optimiertes Platzwerkzeug für `TEAM_ADMIN` & `STAFF` zum Soll-vs-Ist-Abgleich.
+- **Statistiken & CSV-Export:** Beteiligungsquoten ausschließlich auf Basis eingeladener Termine, gruppiert nach Gruppen und optionalen Positionen.
+- **Anhänge & Links (Core Storage v2):** Web-Links und direkte Datei-Anhänge über `ctx.storage` (`storage:team-rw`) inkl. Quota-Prüfung (`413`) und geschützter Verwaltung exklusiv für `TEAM_ADMIN` und `STAFF` (Downloads bleiben auch im archivierten Team nutzbar).
+- **Theme- & Token-Unterstützung:** Alle Oberflächen, Overlays und Settings-Panels nutzen ausschließlich die semantischen Core-Design-Tokens (`sl-*` / `var(--sl-*)`) innerhalb von `.sl-attendance-scope`.
 
-## Berechtigungen (`plugin.manifest.json`)
+## Berechtigungen (`plugin.json`)
 
-- `team:read`
-- `team:roster-read`
-- `db:plugin-tables` (`mod_attendance_*` im isolierten Schema `plugin_attendance`)
+- `db:plugin-schema` (Schema `plugin_attendance`)
+- `storage:team-rw` (`storagePrefix: "attendance"`)
 - `notifications:send`
+- `ui:account-panel`
+- `ui:club-panel`
 
 ## Lokale Entwicklung & Prüfung
 
 ```bash
 npm install --legacy-peer-deps
 npm run lint        # TypeScript-Prüfung (tsc --noEmit)
-npm test            # Build + Domain- & Contract-Tests
-npm run pack:plugin # Erzeugt build-release/sideline-plugin-v1.tar.gz + .sha256
+npm test            # Build + Domain-, Server- & Contract-Tests
+npm run pack:plugin # Erzeugt build-release/attendance.tar.gz + .sha256 + plugin.json
 ```
 
 ## Installation in SidelineOS-Core
 
 1. **Dev-Modus (`DEV_ALLOW_GIT_INSTALL=true`):** Im Sysadmin-Plugin-Store unter *Dev: Git Clone & Build* das Repository angeben.
-2. **Offline-Upload:** `npm run pack:plugin` ausführen und `build-release/sideline-plugin-v1.tar.gz` (samt `.sha256`) hochladen.
-3. **GitHub Release:** Tag pushen (`git tag v0.2.0 && git push origin v0.2.0`) — die GitHub Action veröffentlicht `sideline-plugin-v1.tar.gz`, `.sha256` und `plugin.manifest.json`.
+2. **Offline-Upload:** `npm run pack:plugin` ausführen und `build-release/attendance.tar.gz` (samt `.sha256`) hochladen.
+3. **GitHub Release:** Tag pushen (`git tag v2.0.0 && git push origin v2.0.0`) — die GitHub Action veröffentlicht `attendance.tar.gz`, `attendance.tar.gz.sha256` und `plugin.json`.
 
 ## Lizenz
 

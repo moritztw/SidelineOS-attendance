@@ -74,6 +74,7 @@ function getIsoWeekNumber(date: Date): number {
 export function CalendarView({
   events,
   isStaff,
+  isReadOnly = false,
   locale = 'de',
   getEventHref,
   onSelectEvent,
@@ -81,6 +82,7 @@ export function CalendarView({
 }: {
   events: EventSummaryView[];
   isStaff: boolean;
+  isReadOnly?: boolean;
   locale?: string;
   getEventHref?: (eventId: string) => string;
   onSelectEvent: (eventId: string) => void;
@@ -288,6 +290,17 @@ export function CalendarView({
             <option value="ALL">{isEn ? 'All Invitations' : 'Alle Einladungen'}</option>
             <option value="INVITED">{isEn ? 'My Invitations' : 'Eigene Einladungen'}</option>
           </select>
+
+          {isStaff && !isReadOnly && (
+            <button
+              type="button"
+              onClick={onCreateEvent}
+              className="px-3 py-1.5 rounded-lg bg-sl-accent hover:bg-sl-accent-hover text-xs font-semibold text-sl-accent-contrast inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{isEn ? 'New Event' : 'Neuer Termin'}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -497,7 +510,7 @@ export function CalendarView({
               <p className="text-sm font-medium text-sl-heading">
                 {isEn ? 'No events in this season yet.' : 'Noch keine Termine in dieser Saison.'}
               </p>
-              {isStaff && (
+              {isStaff && !isReadOnly && (
                 <button
                   type="button"
                   onClick={onCreateEvent}
