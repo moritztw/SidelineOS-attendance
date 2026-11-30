@@ -963,3 +963,45 @@ test('SDK v2.0: Plugin-Gruppen, Plugin-Saisons, CLUB_ADMIN-Kaskade & Multi-Scope
     false
   );
 });
+
+test('Regression: pluginApi setzt Content-Type: application/json auch bei ctx.apiFetch & Server parst String-Bodies', async () => {
+  const { pluginApi } = await import('../src/api/attendanceApi.ts');
+
+  let capturedInit: RequestInit | undefined;
+  const fakeApiFetch = async (_path: string, init?: RequestInit) => {
+    capturedInit = init;
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  await pluginApi('team-1', '/events', { method: 'POST', body: JSON.stringify({ title: 'Plan' }) }, fakeApiFetch);
+  const headers = capturedInit?.headers as Record<string, string>;
+  assert.equal(headers['Content-Type'], 'application/json');
+  assert.equal(headers['X-Requested-With'], 'XMLHttpRequest');
+
+  const db = createMockDb();
+  const sent: NotificationPayload[] = [];
+  const adminCtx = createCtx(db, 'TEAM_ADMIN', 'u-admin', sent);
+  const res = await backendPlugin.handleRequest!(
+    {
+      method: 'POST',
+      path: '/events',
+      scope: 'team',
+      params: {},
+      query: {},
+      body: JSON.stringify({
+        title: 'Plan',
+        category: 'TRAINING',
+        location: 'Homefield',
+        startsAt: '2026-12-01T18:00:00.000Z',
+        endsAt: '2026-12-01T20:00:00.000Z',
+        targetAll: true,
+      }),
+    },
+    adminCtx
+  );
+  assert.equal(res.status, 201);
+});
+

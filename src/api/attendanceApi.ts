@@ -33,18 +33,38 @@ export async function pluginApi<T>(
   customApiFetch?: ApiFetchFn
 ): Promise<T> {
   const cleanPath = pfad.startsWith('/') ? pfad : `/${pfad}`;
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'XMLHttpRequest',
+  };
+  if (init.body !== undefined && !(typeof FormData !== 'undefined' && init.body instanceof FormData)) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (init.headers) {
+    if (init.headers instanceof Headers) {
+      init.headers.forEach((value, key) => {
+        headers[key] = value;
+      });
+    } else if (Array.isArray(init.headers)) {
+      for (const [key, value] of init.headers) {
+        headers[key] = value;
+      }
+    } else {
+      Object.assign(headers, init.headers);
+    }
+  }
+
+  const requestInit: RequestInit = {
+    ...init,
+    headers,
+  };
+
   const res = customApiFetch
-    ? await customApiFetch(cleanPath, init)
+    ? await customApiFetch(cleanPath, requestInit)
     : await fetch(
         `/api/v2/plugins/${PLUGIN_ID}/teams/${encodeURIComponent(teamId)}${cleanPath}`,
         {
-          ...init,
+          ...requestInit,
           credentials: 'include',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'XMLHttpRequest',
-            ...(init.headers ?? {}),
-          },
         }
       );
 

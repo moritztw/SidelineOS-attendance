@@ -678,7 +678,19 @@ export const backendPlugin: SidelineBackendPlugin = {
   async handleRequest(req, ctx) {
     const method = req.method.toUpperCase();
     const path = req.path || '/';
-    const body = (req.body ?? {}) as Record<string, unknown>;
+    let body: Record<string, unknown> = {};
+    if (typeof req.body === 'string' && req.body.trim()) {
+      try {
+        const parsed = JSON.parse(req.body);
+        if (parsed && typeof parsed === 'object') {
+          body = parsed as Record<string, unknown>;
+        }
+      } catch {
+        body = {};
+      }
+    } else if (req.body && typeof req.body === 'object') {
+      body = req.body as Record<string, unknown>;
+    }
     const userUuid = ctx.user.uuid;
 
     const queryTeamId =

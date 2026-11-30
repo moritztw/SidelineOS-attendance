@@ -241,9 +241,22 @@ function renderIndexHtml(manifest, files) {
 </html>`;
 }
 
-async function startServer() {
-  await ensureBuilt();
+let buildPromise = null;
 
+function triggerBuildIfMissing() {
+  if (!buildPromise) {
+    buildPromise = ensureBuilt()
+      .catch((err) => {
+        console.error('Automatischer Plugin-Build im Dev-Server fehlgeschlagen:', err);
+      })
+      .finally(() => {
+        buildPromise = null;
+      });
+  }
+  return buildPromise;
+}
+
+async function startServer() {
   const server = http.createServer(async (req, res) => {
     const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     const pathname = reqUrl.pathname;
@@ -255,6 +268,9 @@ async function startServer() {
     }
 
     if (ALLOWED_ARTIFACTS.has(pathname)) {
+      if (buildPromise) {
+        await buildPromise;
+      }
       const entry = ALLOWED_ARTIFACTS.get(pathname);
       try {
         const content = await fs.readFile(path.join(ROOT_DIR, entry.file));
@@ -271,6 +287,9 @@ async function startServer() {
     }
 
     if (pathname === '/' || pathname === '/index.html') {
+      if (buildPromise) {
+        await buildPromise;
+      }
       try {
         const { manifest, files } = await collectArtifactInfo();
         res.writeHead(200, {
@@ -290,7 +309,8 @@ async function startServer() {
   });
 
   server.listen(PORT, HOST, () => {
-    console.log(`SidelineOS Attendance Plugin Dev-Server läuft auf http://${HOST}:${PORT}`);
+    console.log(`SidelineOS Attendance Plugin Dev-Server läuft auf http://localhost:${PORT} (${HOST}:${PORT})`);
+    void triggerBuildIfMissing();
   });
 
   const shutdown = () => {
