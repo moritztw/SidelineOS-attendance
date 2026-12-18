@@ -1,8 +1,8 @@
 {
   "name": "sidelineos-attendance",
   "private": true,
-  "version": "2.0.0",
-  "description": "Anwesenheits-, Kalender- und Verfügbarkeits-Plugin für SidelineOS-Core.",
+  "version": "3.0.0",
+  "description": "Anwesenheits-, Rückmelde- und Live-Check-In-Plugin für SidelineOS-Core (SDK v3.0), angedockt an SidelineOS-calendar.",
   "license": "AGPL-3.0-only",
   "repository": {
     "type": "git",
@@ -18,10 +18,15 @@
     "clean": "rm -rf dist build-release .bundle"
   },
   "peerDependencies": {
-    "@sidelineos/plugin-sdk": "^2.0.0",
+    "@sidelineos/plugin-sdk": "^3.0.0",
     "lucide-react": ">=0.546.0",
     "react": ">=19.0.0",
     "react-dom": ">=19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@sidelineos/plugin-sdk": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.3",

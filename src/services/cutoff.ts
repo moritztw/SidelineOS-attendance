@@ -1,11 +1,11 @@
-import type { TeamRolle } from '@sidelineos/plugin-sdk';
-import { isStaffRole } from '../types.ts';
+import type { SpaceRolle } from '@sidelineos/plugin-sdk';
+import { isGuestRole, isStaffRole } from '../types.ts';
 
 export interface CutoffEvaluation {
   allowed: boolean;
   lockedForPlayers: boolean;
   deadlineAt: string;
-  reason: 'OPEN' | 'STAFF_OVERRIDE' | 'DEADLINE_PASSED' | 'NOT_INVITED' | 'READ_ONLY';
+  reason: 'OPEN' | 'STAFF_OVERRIDE' | 'DEADLINE_PASSED' | 'NOT_INVITED' | 'READ_ONLY' | 'GUEST';
 }
 
 export function getEffectiveCutoffMinutes(
@@ -34,7 +34,7 @@ export function getCutoffDeadlineIso(startsAtIso: string, cutoffMinutes: number)
 export function canEditRsvp(params: {
   startsAtIso: string;
   cutoffMinutes: number;
-  teamRolle: TeamRolle;
+  spaceRole: SpaceRolle;
   isInvited: boolean;
   isReadOnly?: boolean;
   now?: Date;
@@ -53,7 +53,16 @@ export function canEditRsvp(params: {
     };
   }
 
-  if (!params.isInvited && params.teamRolle === 'MEMBER') {
+  if (isGuestRole(params.spaceRole)) {
+    return {
+      allowed: false,
+      lockedForPlayers: true,
+      deadlineAt,
+      reason: 'GUEST',
+    };
+  }
+
+  if (!params.isInvited && params.spaceRole === 'MEMBER') {
     return {
       allowed: false,
       lockedForPlayers,
@@ -62,7 +71,7 @@ export function canEditRsvp(params: {
     };
   }
 
-  if (isStaffRole(params.teamRolle)) {
+  if (isStaffRole(params.spaceRole)) {
     return {
       allowed: true,
       lockedForPlayers,

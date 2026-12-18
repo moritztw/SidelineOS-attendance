@@ -2,7 +2,7 @@ import type {
   AttendanceEvent,
   AttendanceResponse,
   ReminderLogEntry,
-  TeamAttendanceSettings,
+  SpaceAttendanceSettings,
   UserAttendanceSettings,
 } from '../types.ts';
 import { getCutoffDeadlineIso, getEffectiveCutoffMinutes } from './cutoff.ts';
@@ -23,12 +23,12 @@ export function findDueReminders(params: {
   events: AttendanceEvent[];
   responses: AttendanceResponse[];
   reminderLog: ReminderLogEntry[];
-  teamSettings: TeamAttendanceSettings;
+  spaceSettings: SpaceAttendanceSettings;
   userSettingsMap: Map<string, UserAttendanceSettings>;
   now?: Date;
 }): DueReminderBatch[] {
   const nowMs = (params.now ?? new Date()).getTime();
-  const leadMs = Math.max(1, params.teamSettings.reminderHoursBefore) * 3_600_000;
+  const leadMs = Math.max(1, params.spaceSettings.reminderHoursBefore) * 3_600_000;
 
   const answeredSet = new Set(params.responses.map((r) => `${r.eventId}::${r.userUuid}`));
   const sentSet = new Set(
@@ -38,6 +38,7 @@ export function findDueReminders(params: {
   const batches: DueReminderBatch[] = [];
 
   for (const event of params.events) {
+    if (event.eventStatus === 'CANCELLED') continue;
     const startMs = Date.parse(event.startsAt);
     if (!Number.isFinite(startMs) || startMs <= nowMs) {
       continue;
@@ -45,7 +46,7 @@ export function findDueReminders(params: {
 
     const cutoffMinutes = getEffectiveCutoffMinutes(
       event.cutoffMinutesOverride,
-      params.teamSettings.defaultCutoffMinutes
+      params.spaceSettings.defaultCutoffMinutes
     );
     const deadlineAt = getCutoffDeadlineIso(event.startsAt, cutoffMinutes);
     const deadlineMs = Date.parse(deadlineAt);

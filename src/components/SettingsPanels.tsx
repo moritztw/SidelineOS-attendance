@@ -8,7 +8,7 @@ import {
   deleteGroup,
   fetchAttendanceSettings,
   triggerDueReminders,
-  updateTeamSettings,
+  updateSpaceSettings,
   updateUserSettings,
 } from '../api/attendanceApi.ts';
 import type {
@@ -18,17 +18,22 @@ import type {
   ResponseVisibility,
 } from '../types.ts';
 
-function TeamSettingsPanelContent({
-  team,
+function SpaceSettingsPanelContent({
+  space,
+  isReadOnly: propReadOnly,
+  lockInfo,
   locale,
   apiFetch,
   onContextRefresh,
 }: PluginSettingsPanelProps) {
   const isEn = locale.startsWith('en');
-  const isReadOnly = team?.status === 'ARCHIVED';
+  const isLocked = space?.status === 'LOCKED';
+  const isArchived = space?.status === 'ARCHIVED';
+  const isReadOnly = Boolean(propReadOnly || isArchived || isLocked);
+
   const [nonInvitedVisibility, setNonInvitedVisibility] =
     useState<NonInvitedVisibility>('TRANSPARENT');
-  const [responseVisibility, setResponseVisibility] = useState<ResponseVisibility>('TEAM');
+  const [responseVisibility, setResponseVisibility] = useState<ResponseVisibility>('SPACE');
   const [cutoffHours, setCutoffHours] = useState('4');
   const [liveCheckinEnabled, setLiveCheckinEnabled] = useState(false);
   const [reminderHoursBefore, setReminderHoursBefore] = useState('24');
@@ -44,14 +49,14 @@ function TeamSettingsPanelContent({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!team) {
+    if (!space) {
       setLoading(false);
       return;
     }
     let active = true;
     setLoading(true);
     setError(null);
-    fetchAttendanceSettings(team.id, apiFetch)
+    fetchAttendanceSettings(space.id, apiFetch)
       .then((res) => {
         if (!active) return;
         setNonInvitedVisibility(res.settings.nonInvitedVisibility);
@@ -71,13 +76,13 @@ function TeamSettingsPanelContent({
     return () => {
       active = false;
     };
-  }, [team?.id, apiFetch]);
+  }, [space?.id, apiFetch]);
 
-  if (!team) {
+  if (!space) {
     return (
       <div className="sl-attendance-scope">
         <section
-          id="modul-attendance-team-config"
+          id="modul-attendance-space-config"
           className="rounded-xl border border-sl-border bg-sl-surface p-6 space-y-2"
         >
           <h3 className="text-base font-semibold text-sl-heading">
@@ -85,15 +90,15 @@ function TeamSettingsPanelContent({
           </h3>
           <p className="text-xs text-sl-muted">
             {isEn
-              ? 'Please select a team first to manage team attendance settings, groups, and seasons.'
-              : 'Bitte wähle zuerst ein Team aus, um Anwesenheits-Einstellungen, Gruppen und Saisons zu verwalten.'}
+              ? 'Please select a space first to manage attendance settings, target groups, and seasons.'
+              : 'Bitte wähle zuerst einen Space aus, um Anwesenheits-Einstellungen, Zielgruppen und Saisons zu verwalten.'}
           </p>
         </section>
       </div>
     );
   }
 
-  const teamId = team.id;
+  const spaceId = space.id;
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
@@ -104,8 +109,8 @@ function TeamSettingsPanelContent({
     try {
       const parsedCutoff = Number.parseFloat(cutoffHours.replace(',', '.'));
       const parsedReminder = Number.parseInt(reminderHoursBefore, 10);
-      await updateTeamSettings(
-        teamId,
+      await updateSpaceSettings(
+        spaceId,
         {
           nonInvitedVisibility,
           responseVisibility,
@@ -119,7 +124,7 @@ function TeamSettingsPanelContent({
         },
         apiFetch
       );
-      setMessage(isEn ? 'Team settings saved.' : 'Team-Einstellungen gespeichert.');
+      setMessage(isEn ? 'Space settings saved.' : 'Space-Einstellungen gespeichert.');
       await onContextRefresh().catch(() => {});
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Speichern fehlgeschlagen.');
@@ -133,7 +138,7 @@ function TeamSettingsPanelContent({
     setMessage(null);
     setError(null);
     try {
-      const res = await triggerDueReminders(teamId, apiFetch);
+      const res = await triggerDueReminders(spaceId, apiFetch);
       setMessage(
         isEn
           ? `Reminder check complete: ${res.recipientsNotified} recipient(s) notified across ${res.batchesSent} event(s).`
@@ -150,7 +155,7 @@ function TeamSettingsPanelContent({
     setBusyAux(true);
     setError(null);
     try {
-      const res = await createGroup(teamId, { label: newGroupLabel.trim() }, apiFetch);
+      const res = await createGroup(spaceId, { label: newGroupLabel.trim() }, apiFetch);
       setGroups((prev) => {
         const filtered = prev.filter((g) => g.slug !== res.group.slug);
         return [...filtered, res.group].sort((a, b) => a.label.localeCompare(b.label, 'de'));
@@ -168,7 +173,7 @@ function TeamSettingsPanelContent({
     setBusyAux(true);
     setError(null);
     try {
-      await deleteGroup(teamId, slug, apiFetch);
+      await deleteGroup(spaceId, slug, apiFetch);
       setGroups((prev) => prev.filter((g) => g.slug !== slug));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gruppe konnte nicht gelöscht werden.');
@@ -184,7 +189,7 @@ function TeamSettingsPanelContent({
     setError(null);
     try {
       const res = await createSeason(
-        teamId,
+        spaceId,
         { label: newSeasonLabel.trim(), setActive: newSeasonActive },
         apiFetch
       );
@@ -203,7 +208,7 @@ function TeamSettingsPanelContent({
     setBusyAux(true);
     setError(null);
     try {
-      const res = await activateSeason(teamId, seasonKey, apiFetch);
+      const res = await activateSeason(spaceId, seasonKey, apiFetch);
       setSeasons(res.seasons);
       await onContextRefresh().catch(() => {});
     } catch (err) {
@@ -216,7 +221,7 @@ function TeamSettingsPanelContent({
   return (
     <div className="sl-attendance-scope space-y-5">
       <section
-        id="modul-attendance-team-config"
+        id="modul-attendance-space-config"
         className="rounded-xl border border-sl-border bg-sl-surface p-6 space-y-5"
       >
         <header className="space-y-1 border-b border-sl-border pb-3">
@@ -225,16 +230,20 @@ function TeamSettingsPanelContent({
           </h3>
           <p className="text-xs text-sl-muted">
             {isEn
-              ? `Team-wide visibility, response deadlines, and live check-in for ${team.name}.`
-              : `Steuert Sichtbarkeit, Rückmeldefristen, Datenschutz und Live-Check-In für ${team.name}.`}
+              ? `Space-wide visibility, response deadlines, and live check-in for ${space.name}.`
+              : `Steuert Sichtbarkeit, Rückmeldefristen, Datenschutz und Live-Check-In für ${space.name}.`}
           </p>
         </header>
 
         {isReadOnly && (
           <p className="text-xs text-sl-warning-text">
-            {isEn
-              ? 'This team is archived and read-only.'
-              : 'Dieses Team ist archiviert und schreibgeschützt.'}
+            {isLocked
+              ? isEn
+                ? `This space is currently locked${lockInfo?.ownerNode ? ` (${lockInfo.ownerNode})` : ''} and read-only.`
+                : `Dieser Space ist aktuell gesperrt${lockInfo?.ownerNode ? ` (${lockInfo.ownerNode})` : ''} und schreibgeschützt.`
+              : isEn
+                ? 'This space is archived and read-only.'
+                : 'Dieser Space ist archiviert und schreibgeschützt.'}
           </p>
         )}
 
@@ -279,11 +288,11 @@ function TeamSettingsPanelContent({
                 onChange={(e) => setResponseVisibility(e.target.value as ResponseVisibility)}
                 className="w-full px-3 py-2 text-xs rounded-lg border border-sl-border bg-sl-canvas text-sl-heading disabled:opacity-50"
               >
-                <option value="TEAM">
-                  {isEn ? 'Visible to entire team' : 'Für das gesamte Team einsehbar'}
+                <option value="SPACE">
+                  {isEn ? 'Visible to entire space' : 'Für den gesamten Space einsehbar'}
                 </option>
                 <option value="STAFF_ONLY">
-                  {isEn ? 'Staff & Team Admins only' : 'Nur für Staff & Team Admins einsehbar'}
+                  {isEn ? 'Staff & Space Admins only' : 'Nur für Staff & Space-Admins einsehbar'}
                 </option>
               </select>
             </div>
@@ -371,7 +380,6 @@ function TeamSettingsPanelContent({
 
       {!loading && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          {/* Sportart-agnostische Gruppen */}
           <section className="rounded-xl border border-sl-border bg-sl-surface p-5 space-y-4">
             <header className="flex items-center gap-2 border-b border-sl-border pb-3">
               <Users className="w-4 h-4 text-sl-accent" />
@@ -381,8 +389,8 @@ function TeamSettingsPanelContent({
                 </h4>
                 <p className="text-xs text-sl-muted">
                   {isEn
-                    ? 'Sport-agnostic groups (e.g. Offense, Goalkeepers, U19) for event invitations.'
-                    : 'Sportart-agnostische Gruppen (z. B. Offense, Torwart, U19) für Termin-Einladungen.'}
+                    ? 'Sport-agnostic groups (e.g. Offense, Goalkeepers, U19) for event rules.'
+                    : 'Sportart-agnostische Gruppen (z. B. Offense, Torwart, U19) für Termin-Regeln.'}
                 </p>
               </div>
             </header>
@@ -441,7 +449,6 @@ function TeamSettingsPanelContent({
             )}
           </section>
 
-          {/* Plugin-verwaltete Saisons */}
           <section className="rounded-xl border border-sl-border bg-sl-surface p-5 space-y-4">
             <header className="flex items-center gap-2 border-b border-sl-border pb-3">
               <Calendar className="w-4 h-4 text-sl-accent" />
@@ -523,12 +530,15 @@ function TeamSettingsPanelContent({
 }
 
 function UserSettingsPanelContent({
-  team,
+  space,
+  isReadOnly: propReadOnly,
   locale,
   apiFetch,
 }: PluginSettingsPanelProps) {
   const isEn = locale.startsWith('en');
-  const isReadOnly = team?.status === 'ARCHIVED';
+  const isReadOnly = Boolean(
+    propReadOnly || space?.status === 'ARCHIVED' || space?.status === 'LOCKED'
+  );
   const [notifyOnInvite, setNotifyOnInvite] = useState(true);
   const [notifyBeforeCutoff, setNotifyBeforeCutoff] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -540,7 +550,7 @@ function UserSettingsPanelContent({
     let active = true;
     setLoading(true);
     setError(null);
-    fetchAttendanceSettings(team?.id ?? null, apiFetch)
+    fetchAttendanceSettings(space?.id ?? null, apiFetch)
       .then((res) => {
         if (!active) return;
         setNotifyOnInvite(res.userSettings.notifyOnInvite);
@@ -555,7 +565,7 @@ function UserSettingsPanelContent({
     return () => {
       active = false;
     };
-  }, [team?.id, apiFetch]);
+  }, [space?.id, apiFetch]);
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
@@ -564,7 +574,11 @@ function UserSettingsPanelContent({
     setMessage(null);
     setError(null);
     try {
-      await updateUserSettings(team?.id ?? null, { notifyOnInvite, notifyBeforeCutoff }, apiFetch);
+      await updateUserSettings(
+        space?.id ?? null,
+        { notifyOnInvite, notifyBeforeCutoff },
+        apiFetch
+      );
       setMessage(isEn ? 'Preferences saved.' : 'Einstellungen gespeichert.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Speichern fehlgeschlagen.');
@@ -648,5 +662,5 @@ export function AttendanceSettingsPanel(props: PluginSettingsPanelProps) {
   if (props.panelId === 'attendance-user-prefs' || props.target === 'account') {
     return <UserSettingsPanelContent {...props} />;
   }
-  return <TeamSettingsPanelContent {...props} />;
+  return <SpaceSettingsPanelContent {...props} />;
 }

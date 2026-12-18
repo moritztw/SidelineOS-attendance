@@ -114,8 +114,8 @@ export function AbsencesView({
         {isReadOnly && (
           <p className="text-xs text-sl-warning-text">
             {isEn
-              ? 'This team is archived. Creating or deleting absences is disabled.'
-              : 'Dieses Team ist archiviert. Abwesenheiten können im Nur-Lese-Modus nicht bearbeitet werden.'}
+              ? 'This space is read-only. Creating or deleting absences is disabled.'
+              : 'Dieser Space befindet sich im Nur-Lese-Modus. Abwesenheiten können aktuell nicht bearbeitet werden.'}
           </p>
         )}
 
@@ -123,7 +123,7 @@ export function AbsencesView({
           {isStaff && (
             <label className="block space-y-1.5 text-xs text-sl-muted">
               <span className="font-medium text-sl-primary">
-                {isEn ? 'Team Member' : 'Mitglied'}
+                {isEn ? 'Space Member' : 'Mitglied'}
               </span>
               <select
                 disabled={isReadOnly}

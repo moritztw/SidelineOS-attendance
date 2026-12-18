@@ -5,19 +5,27 @@ import {
   fetchStatsReport,
   type ApiFetchFn,
 } from '../api/attendanceApi.ts';
+import { buildSeasonStatsPdfmeInputs } from '../services/stats.ts';
 import type { StatsReport } from '../types.ts';
+import { PdfmeExportMenu } from './PdfmeExportMenu.tsx';
 
 export function StatsView({
-  teamId,
+  spaceId,
+  spaceName,
   season,
+  seasonLabel,
   isStaff,
   apiFetch,
+  navigateToUri,
   locale = 'de',
 }: {
-  teamId: string;
+  spaceId: string;
+  spaceName: string;
   season: string;
+  seasonLabel?: string;
   isStaff: boolean;
   apiFetch?: ApiFetchFn;
+  navigateToUri?: (uriOrPath: string) => void;
   locale?: string;
 }) {
   const isEn = locale.startsWith('en');
@@ -28,35 +36,41 @@ export function StatsView({
   const [error, setError] = useState<string | null>(null);
   const [groupTab, setGroupTab] = useState<'GROUP' | 'POSITION'>('GROUP');
 
-  async function loadStats() {
+  useEffect(() => {
+    let active = true;
     setLoading(true);
     setError(null);
-    try {
-      const data = await fetchStatsReport(
-        teamId,
-        {
-          season,
-          from: fromDate ? new Date(`${fromDate}T00:00:00.000Z`).toISOString() : undefined,
-          to: toDate ? new Date(`${toDate}T23:59:59.999Z`).toISOString() : undefined,
-        },
-        apiFetch
-      );
-      setReport(data);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Statistiken konnten nicht geladen werden.');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    void loadStats();
-  }, [teamId, season, fromDate, toDate, apiFetch]);
+    fetchStatsReport(
+      spaceId,
+      {
+        season,
+        from: fromDate ? new Date(`${fromDate}T00:00:00.000Z`).toISOString() : undefined,
+        to: toDate ? new Date(`${toDate}T23:59:59.999Z`).toISOString() : undefined,
+      },
+      apiFetch
+    )
+      .then((data) => {
+        if (active) setReport(data);
+      })
+      .catch((err) => {
+        if (active) {
+          setError(
+            err instanceof Error ? err.message : 'Statistiken konnten nicht geladen werden.'
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [spaceId, season, fromDate, toDate, apiFetch]);
 
   async function handleExportCsv() {
     try {
       const { filename, csv } = await fetchStatsCsvExport(
-        teamId,
+        spaceId,
         {
           season,
           from: fromDate ? new Date(`${fromDate}T00:00:00.000Z`).toISOString() : undefined,
@@ -135,6 +149,26 @@ export function StatsView({
             )}
           </div>
 
+          {report && (
+            <PdfmeExportMenu
+              activeScopeType="space"
+              spaceId={spaceId}
+              fileName={`anwesenheit-statistik-${season.replace(/[^a-zA-Z0-9_-]/g, '_')}`}
+              buildInputs={() =>
+                buildSeasonStatsPdfmeInputs({
+                  report,
+                  spaceName,
+                  seasonLabel: seasonLabel ?? season,
+                  locale,
+                })
+              }
+              locale={locale}
+              label={isEn ? 'Season PDF Report' : 'Saisonbericht (PDF)'}
+              apiFetch={apiFetch}
+              navigateToUri={navigateToUri}
+            />
+          )}
+
           {isStaff && (
             <button
               type="button"
@@ -200,7 +234,7 @@ export function StatsView({
                 <div className="flex items-center gap-2">
                   <BarChart3 className="w-4 h-4 text-sl-accent" />
                   <h3 className="text-sm font-semibold text-sl-heading">
-                    {isEn ? 'Group Comparison' : 'Gruppierte Beteiligung'}
+                    {isEn ? 'Tag / Group Comparison' : 'Gruppierte Beteiligung'}
                   </h3>
                 </div>
 
@@ -214,7 +248,7 @@ export function StatsView({
                         : 'text-sl-muted hover:text-sl-heading'
                     }`}
                   >
-                    {isEn ? 'Groups' : 'Gruppen'}
+                    {isEn ? 'Tags / Groups' : 'Gruppen / Tags'}
                   </button>
                   <button
                     type="button"
@@ -232,7 +266,7 @@ export function StatsView({
 
               {groups.length === 0 ? (
                 <p className="text-xs text-sl-muted py-4">
-                  {isEn ? 'No group data available.' : 'Keine Gruppendaten vorhanden.'}
+                  {isEn ? 'No tag or position data available.' : 'Keine Gruppen- oder Positionsdaten vorhanden.'}
                 </p>
               ) : (
                 <div className="space-y-3.5">
@@ -282,7 +316,7 @@ export function StatsView({
                   <tr>
                     <th className="py-3 px-4 font-medium">{isEn ? 'Member' : 'Name'}</th>
                     <th className="py-3 px-3 font-medium">
-                      {isEn ? 'Groups · Pos' : 'Gruppen · Pos'}
+                      {isEn ? 'Tags · Pos' : 'Tags · Pos'}
                     </th>
                     <th className="py-3 px-3 font-medium text-right">
                       {isEn ? 'Invited' : 'Eingel.'}
@@ -307,7 +341,7 @@ export function StatsView({
                 </thead>
                 <tbody className="divide-y divide-sl-border">
                   {report.players.map((p) => {
-                    const groupPos = [p.groups.join(', '), p.position].filter(Boolean).join(' · ');
+                    const groupPos = [p.tags.join(', '), p.position].filter(Boolean).join(' · ');
                     return (
                       <tr key={p.userUuid} className="hover:bg-sl-elevated/40">
                         <td className="py-3 px-4 font-semibold text-sl-heading whitespace-nowrap">

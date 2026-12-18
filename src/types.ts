@@ -1,23 +1,46 @@
-import type { MitgliedschaftStatus, TeamRolle } from '@sidelineos/plugin-sdk';
+import type { MitgliedschaftStatus, SpaceRolle } from '@sidelineos/plugin-sdk';
 
 export type AttendanceStatus = 'PRESENT' | 'INACTIVE' | 'UNCERTAIN' | 'ABSENT';
 export type CheckInStatus = 'PRESENT' | 'INACTIVE' | 'ABSENT';
 export type EventCategory = 'TRAINING' | 'MEETING' | 'GAME' | 'OTHER';
+export type CalendarEventStatus = 'SCHEDULED' | 'CANCELLED' | 'TENTATIVE';
 export type NonInvitedVisibility = 'TRANSPARENT' | 'HIDDEN';
-export type ResponseVisibility = 'TEAM' | 'STAFF_ONLY';
+export type ResponseVisibility = 'SPACE' | 'STAFF_ONLY';
 export type ResponseSource = 'MANUAL' | 'LONG_TERM_ABSENCE';
 export type AbsenceReasonType = 'VACATION' | 'INJURY' | 'PERSONAL';
-export type AttachmentKind = 'LINK' | 'STORAGE_FILE' | 'CORE_ATTACHMENT';
-export type RecurrenceKind = 'NONE' | 'WEEKLY' | 'BIWEEKLY';
 
-export function isStaffRole(role: TeamRolle | null | undefined): boolean {
-  return role === 'TEAM_ADMIN' || role === 'STAFF';
+export const CALENDAR_EVENT_URI_PREFIX = 'sideline://calendar/event/';
+
+export function buildCalendarEventUri(eventId: string): string {
+  const trimmed = eventId.trim();
+  if (trimmed.startsWith(CALENDAR_EVENT_URI_PREFIX)) {
+    return trimmed;
+  }
+  return `${CALENDAR_EVENT_URI_PREFIX}${trimmed}`;
 }
 
-export function normalizeLegacyRole(raw: unknown): TeamRolle {
+export function extractEventIdFromUri(entityUri: string): string {
+  const trimmed = entityUri.trim();
+  if (trimmed.startsWith(CALENDAR_EVENT_URI_PREFIX)) {
+    return trimmed.slice(CALENDAR_EVENT_URI_PREFIX.length).split(/[?#]/)[0] ?? '';
+  }
+  const segments = trimmed.split('/').filter(Boolean);
+  return segments[segments.length - 1] ?? trimmed;
+}
+
+export function isStaffRole(role: SpaceRolle | null | undefined): boolean {
+  return role === 'SPACE_ADMIN' || role === 'STAFF';
+}
+
+export function isGuestRole(role: SpaceRolle | null | undefined): boolean {
+  return role === 'GUEST';
+}
+
+export function normalizeLegacyRole(raw: unknown): SpaceRolle {
   const val = String(raw ?? '').toUpperCase();
-  if (val === 'TEAM_ADMIN') return 'TEAM_ADMIN';
+  if (val === 'SPACE_ADMIN' || val === 'TEAM_ADMIN' || val === 'CLUB_ADMIN') return 'SPACE_ADMIN';
   if (val === 'STAFF' || val === 'COACH') return 'STAFF';
+  if (val === 'GUEST') return 'GUEST';
   return 'MEMBER';
 }
 
@@ -28,15 +51,30 @@ export function normalizeLegacyStatus(raw: unknown): MitgliedschaftStatus {
   return 'ACTIVE';
 }
 
+export function normalizeEventCategory(raw: unknown): EventCategory {
+  const val = String(raw ?? '').trim().toUpperCase();
+  if (val === 'TRAINING' || val === 'PRACTICE') return 'TRAINING';
+  if (val === 'GAME' || val === 'MATCH' || val === 'SPIEL') return 'GAME';
+  if (val === 'MEETING' || val === 'BESPRECHUNG') return 'MEETING';
+  return 'OTHER';
+}
+
+export function normalizeCalendarStatus(raw: unknown): CalendarEventStatus {
+  const val = String(raw ?? '').trim().toUpperCase();
+  if (val === 'CANCELLED') return 'CANCELLED';
+  if (val === 'TENTATIVE') return 'TENTATIVE';
+  return 'SCHEDULED';
+}
+
 export interface AttendanceGroup {
-  teamId: string;
+  spaceId: string;
   slug: string;
   label: string;
   createdAt?: string;
 }
 
 export interface AttendanceSeason {
-  teamId: string;
+  spaceId: string;
   seasonKey: string;
   label: string;
   isActive: boolean;
@@ -47,15 +85,15 @@ export interface RosterMember {
   userUuid: string;
   vollerName: string;
   benutzername: string;
-  rolle: TeamRolle;
-  groups: string[];
+  rolle: SpaceRolle;
+  tags: string[];
   position: string;
   trikotNummer: string;
   status: MitgliedschaftStatus;
 }
 
-export interface TeamAttendanceSettings {
-  teamId: string;
+export interface SpaceAttendanceSettings {
+  spaceId: string;
   nonInvitedVisibility: NonInvitedVisibility;
   responseVisibility: ResponseVisibility;
   defaultCutoffMinutes: number;
@@ -65,7 +103,7 @@ export interface TeamAttendanceSettings {
 }
 
 export interface UserAttendanceSettings {
-  teamId: string;
+  spaceId: string;
   userUuid: string;
   notifyOnInvite: boolean;
   notifyBeforeCutoff: boolean;
@@ -76,58 +114,51 @@ export interface EventTargetCriteria {
   targetAll: boolean;
   targetGroups: string[];
   targetPositions: string[];
-  targetRoles: TeamRolle[];
+  targetRoles: SpaceRolle[];
   targetUserUuids: string[];
 }
 
-export interface EventAttachment {
-  id: string;
+/**
+ * Snapshot eines Termins aus SidelineOS-calendar (über EntitySlot `entityMeta` oder Calendar-API).
+ */
+export interface CalendarEventSnapshot {
   eventId: string;
-  teamId: string;
-  kind: AttachmentKind;
+  entityUri: string;
+  spaceId: string;
   title: string;
-  url: string;
-  coreAttachmentId: string | null;
-  storageKey: string | null;
-  fileSizeBytes: number | null;
-  mimeType: string | null;
-  createdBy: string;
-  createdAt: string;
+  description?: string;
+  category?: string;
+  location?: string;
+  startsAt: string;
+  endsAt: string;
+  status?: CalendarEventStatus;
 }
 
 /**
- * Adapter-Schnittstelle für Web-Links und Core-Storage-Datei-Anhänge (SDK v2.0 `ctx.storage`).
+ * Verknüpfung eines SidelineOS-calendar Termins mit Anwesenheitsregeln im Schema `plugin_attendance`.
  */
-export interface CoreAttachmentBridgeAdapter {
-  readonly isStorageAvailable: boolean;
-  listForEvent(eventId: string): Promise<EventAttachment[]>;
-  addLink(eventId: string, input: { title: string; url: string }): Promise<EventAttachment>;
-  uploadFile(eventId: string, file: File, title?: string): Promise<EventAttachment>;
-  getDownloadUrl(eventId: string, attachmentId: string): Promise<{ url: string; expiresIn: number }>;
-  remove(eventId: string, attachmentId: string): Promise<void>;
-}
-
 export interface AttendanceEvent extends EventTargetCriteria {
   id: string;
-  teamId: string;
+  entityUri: string;
+  spaceId: string;
   season: string;
-  seriesId: string | null;
   title: string;
   description: string;
   category: EventCategory;
   location: string;
   startsAt: string;
   endsAt: string;
+  eventStatus: CalendarEventStatus;
   cutoffMinutesOverride: number | null;
   invitedUserUuids: string[];
-  createdBy: string;
-  createdAt: string;
+  syncedAt: string;
   updatedAt: string;
 }
 
 export interface AttendanceResponse {
   eventId: string;
-  teamId: string;
+  entityUri: string;
+  spaceId: string;
   userUuid: string;
   status: AttendanceStatus;
   comment: string;
@@ -140,7 +171,8 @@ export interface AttendanceResponse {
 
 export interface AttendanceCheckIn {
   eventId: string;
-  teamId: string;
+  entityUri: string;
+  spaceId: string;
   userUuid: string;
   actualStatus: CheckInStatus;
   note: string;
@@ -150,13 +182,22 @@ export interface AttendanceCheckIn {
 
 export interface LongTermAbsence {
   id: string;
-  teamId: string;
+  spaceId: string;
   userUuid: string;
   reasonType: AbsenceReasonType;
   reasonText: string;
   startsOn: string;
   endsOn: string;
   createdAt: string;
+}
+
+export interface EventAttendanceCounts {
+  invited: number;
+  present: number;
+  inactive: number;
+  uncertain: number;
+  absent: number;
+  unanswered: number;
 }
 
 export interface EventSummaryView extends AttendanceEvent {
@@ -166,15 +207,7 @@ export interface EventSummaryView extends AttendanceEvent {
   cutoffDeadlineAt: string;
   isCutoffLockedForPlayers: boolean;
   myResponse: AttendanceResponse | null;
-  counts: {
-    invited: number;
-    present: number;
-    inactive: number;
-    uncertain: number;
-    absent: number;
-    unanswered: number;
-  };
-  attachmentCount: number;
+  counts: EventAttendanceCounts;
 }
 
 export interface EventParticipantView {
@@ -185,9 +218,24 @@ export interface EventParticipantView {
 
 export interface EventDetailView {
   event: EventSummaryView;
-  attachments: EventAttachment[];
   participants: EventParticipantView[];
   responsesHiddenForRole: boolean;
+  liveCheckinEnabled: boolean;
+}
+
+export interface EntityBadgeSummary {
+  eventId: string;
+  entityUri: string;
+  myStatus: AttendanceStatus | null;
+  isInvited: boolean;
+  counts: EventAttendanceCounts;
+}
+
+export interface PersonalEventAttendanceItem extends EventSummaryView {
+  spaceName: string;
+  spaceAccentColor: string;
+  spaceStatus: 'ACTIVE' | 'ARCHIVED' | 'LOCKED';
+  effectiveRole: SpaceRolle;
 }
 
 export interface PlayerAttendanceStat {
@@ -195,8 +243,8 @@ export interface PlayerAttendanceStat {
   vollerName: string;
   trikotNummer: string;
   position: string;
-  groups: string[];
-  rolle: TeamRolle;
+  tags: string[];
+  rolle: SpaceRolle;
   invitedCount: number;
   presentCount: number;
   inactiveCount: number;
@@ -236,4 +284,25 @@ export interface ReminderLogEntry {
   userUuid: string;
   reminderKind: string;
   sentAt: string;
+}
+
+export interface PdfmeTemplateFieldInfo {
+  name: string;
+  type: string;
+  pageIndex?: number;
+  readOnly?: boolean;
+}
+
+export interface PdfmeTemplateInfo {
+  id: string;
+  scopeType: 'user' | 'space';
+  spaceId?: string | null;
+  sharedViaGrant?: boolean;
+  name: string;
+  description?: string;
+  category?: string;
+  targetModules: string[];
+  fields: PdfmeTemplateFieldInfo[];
+  pageCount?: number;
+  updatedAt?: string;
 }

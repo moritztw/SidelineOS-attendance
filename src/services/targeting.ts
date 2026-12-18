@@ -23,7 +23,7 @@ export function normalizeGroupKey(rawGroup: string | undefined | null): string {
 export function collectAvailableGroups(
   members: RosterMember[],
   configuredGroups: AttendanceGroup[] = [],
-  userGroups: string[] = []
+  userTags: string[] = []
 ): Array<{ key: string; label: string }> {
   const map = new Map<string, string>();
 
@@ -34,7 +34,7 @@ export function collectAvailableGroups(
     }
   }
 
-  for (const raw of userGroups) {
+  for (const raw of userTags) {
     const trimmed = String(raw ?? '').trim();
     const key = normalizeGroupKey(trimmed);
     if (key && !map.has(key)) {
@@ -43,7 +43,7 @@ export function collectAvailableGroups(
   }
 
   for (const member of members) {
-    for (const raw of member.groups ?? []) {
+    for (const raw of member.tags ?? []) {
       const trimmed = String(raw ?? '').trim();
       const key = normalizeGroupKey(trimmed);
       if (key && !map.has(key)) {
@@ -71,7 +71,7 @@ export function evaluateMemberInvitation(
   member: RosterMember,
   criteria: EventTargetCriteria
 ): boolean {
-  if (member.status !== 'ACTIVE') {
+  if (member.status !== 'ACTIVE' || member.rolle === 'GUEST') {
     return false;
   }
 
@@ -89,8 +89,8 @@ export function evaluateMemberInvitation(
 
   if (criteria.targetGroups.length > 0) {
     const wantedGroups = new Set(criteria.targetGroups.map(normalizeGroupKey).filter(Boolean));
-    const memberGroups = (member.groups ?? []).map(normalizeGroupKey).filter(Boolean);
-    if (memberGroups.some((g) => wantedGroups.has(g))) {
+    const memberTags = (member.tags ?? []).map(normalizeGroupKey).filter(Boolean);
+    if (memberTags.some((g) => wantedGroups.has(g))) {
       return true;
     }
   }
@@ -119,11 +119,13 @@ export function resolveInvitedUserUuids(
     }
   }
   if (!criteria.targetAll) {
-    const knownInactive = new Set(
-      members.filter((m) => m.status !== 'ACTIVE').map((m) => m.userUuid)
+    const knownInactiveOrGuest = new Set(
+      members
+        .filter((m) => m.status !== 'ACTIVE' || m.rolle === 'GUEST')
+        .map((m) => m.userUuid)
     );
     for (const uuid of criteria.targetUserUuids) {
-      if (uuid && !knownInactive.has(uuid)) {
+      if (uuid && !knownInactiveOrGuest.has(uuid)) {
         invited.add(uuid);
       }
     }
@@ -143,13 +145,14 @@ export function filterParticipants(
   filters: ParticipantFilterOptions
 ): EventParticipantView[] {
   const normalizedQuery = (filters.query ?? '').trim().toLowerCase();
-  const normalizedGroup = filters.group && filters.group !== 'ALL' ? normalizeGroupKey(filters.group) : 'ALL';
+  const normalizedGroup =
+    filters.group && filters.group !== 'ALL' ? normalizeGroupKey(filters.group) : 'ALL';
   const normalizedPos = (filters.position ?? 'ALL').trim().toUpperCase();
 
   return participants.filter((entry) => {
     if (normalizedGroup !== 'ALL') {
-      const memberGroups = (entry.member.groups ?? []).map(normalizeGroupKey);
-      if (!memberGroups.includes(normalizedGroup)) {
+      const memberTags = (entry.member.tags ?? []).map(normalizeGroupKey);
+      if (!memberTags.includes(normalizedGroup)) {
         return false;
       }
     }
@@ -171,8 +174,9 @@ export function filterParticipants(
 
     if (normalizedQuery) {
       const jerseyWithHash = entry.member.trikotNummer ? `#${entry.member.trikotNummer}` : '';
-      const groupStr = (entry.member.groups ?? []).join(' ');
-      const haystack = `${entry.member.vollerName} ${entry.member.benutzername} ${entry.member.position} ${groupStr} ${entry.member.trikotNummer} ${jerseyWithHash}`.toLowerCase();
+      const tagStr = (entry.member.tags ?? []).join(' ');
+      const haystack =
+        `${entry.member.vollerName} ${entry.member.benutzername} ${entry.member.position} ${tagStr} ${entry.member.trikotNummer} ${jerseyWithHash}`.toLowerCase();
       if (!haystack.includes(normalizedQuery)) {
         return false;
       }

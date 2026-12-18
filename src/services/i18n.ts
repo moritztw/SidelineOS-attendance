@@ -6,12 +6,9 @@ export type AttendanceDictionary = {
 export const ATTENDANCE_DICTIONARY: AttendanceDictionary = {
   de: {
     tabOverview: 'Übersicht',
-    tabCalendar: 'Kalender',
     tabAbsences: 'Abwesenheiten',
     tabCheckIn: 'Live-Check-In',
     tabStats: 'Statistiken',
-    tabEditor: 'Neuer Termin',
-    ctaNewEvent: 'Neuer Termin',
     statusPresent: 'Anwesend',
     statusInactive: 'Inaktiv',
     statusUncertain: 'Unsicher',
@@ -24,37 +21,52 @@ export const ATTENDANCE_DICTIONARY: AttendanceDictionary = {
     notInvitedNotice: 'Nicht eingeladen · Nur Ansicht',
     cutoffLockedNotice: 'Rückmeldefrist abgelaufen',
     autoAbsenceBadge: 'Automatisch durch Abwesenheit',
-    readOnlyBanner: 'Dieses Team ist archiviert (Nur-Lese-Modus). Änderungen sind deaktiviert, bestehende Daten und Downloads bleiben verfügbar.',
-    noTeamSelected: 'Bitte wähle zuerst ein Team in der Seitenleiste aus.',
+    readOnlyArchivedBanner:
+      'Dieser Space ist archiviert (Nur-Lese-Modus). Änderungen sind deaktiviert, bestehende Daten und Exporte bleiben verfügbar.',
+    readOnlyLockedBanner:
+      'Dieser Space ist vorübergehend gesperrt (Ausgecheckt). Änderungen sind aktuell nicht möglich.',
+    readOnlyGuestBanner:
+      'Du greifst als Gast auf diesen Space zu (Nur-Lese-Modus).',
+    calendarMissingTitle: 'SidelineOS-calendar ist nicht aktiv',
+    calendarMissingHint:
+      'Termine werden über das offizielle Kalender-Plugin gepflegt. Aktiviere SidelineOS-calendar in den Space-Einstellungen, um neue Termine zu planen und direkt im Termin zu antworten. Historische Statistiken und Abwesenheiten bleiben weiterhin abrufbar.',
+    openCalendarCta: 'Im Kalender öffnen',
     loadingText: 'Daten werden geladen…',
-    noEventsTitle: 'Noch keine Termine in dieser Saison',
-    noEventsHint: 'Erstelle den ersten Trainings- oder Meeting-Termin für dein Team.',
+    noEventsTitle: 'Noch keine verknüpften Termine',
+    noEventsHint:
+      'Lege Termine im SidelineOS-Kalender an — Rückmeldungen und Check-In erscheinen dort direkt im Termindetail.',
   },
   en: {
     tabOverview: 'Overview',
-    tabCalendar: 'Calendar',
     tabAbsences: 'Absences',
     tabCheckIn: 'Live Check-In',
     tabStats: 'Statistics',
-    tabEditor: 'New Event',
-    ctaNewEvent: 'New Event',
     statusPresent: 'Present',
     statusInactive: 'Inactive',
     statusUncertain: 'Uncertain',
     statusAbsent: 'Absent',
     statusUnanswered: 'Open',
-    categoryTraining: 'Training',
+    categoryTraining: 'Practice',
     categoryMeeting: 'Meeting',
     categoryGame: 'Game',
     categoryOther: 'Other',
     notInvitedNotice: 'Not invited · Read only',
     cutoffLockedNotice: 'Response deadline passed',
     autoAbsenceBadge: 'Auto-set via absence',
-    readOnlyBanner: 'This team is archived (read-only mode). Modifications are disabled, while existing records and downloads remain available.',
-    noTeamSelected: 'Please select a team in the sidebar first.',
+    readOnlyArchivedBanner:
+      'This space is archived (read-only mode). Modifications are disabled while existing records and exports remain available.',
+    readOnlyLockedBanner:
+      'This space is temporarily locked (checked out). Modifications are currently unavailable.',
+    readOnlyGuestBanner:
+      'You are viewing this space as a guest (read-only mode).',
+    calendarMissingTitle: 'SidelineOS-calendar is not active',
+    calendarMissingHint:
+      'Events are managed by the official Calendar plugin. Enable SidelineOS-calendar in Space settings to schedule events and respond directly inside event details. Historical statistics and absences remain available.',
+    openCalendarCta: 'Open in Calendar',
     loadingText: 'Loading attendance data…',
-    noEventsTitle: 'No events scheduled for this season',
-    noEventsHint: 'Create the first practice or meeting event for your team.',
+    noEventsTitle: 'No linked events yet',
+    noEventsHint:
+      'Create events in SidelineOS Calendar — RSVP and check-in appear directly inside each event detail view.',
   },
 };
 

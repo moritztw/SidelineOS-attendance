@@ -1,38 +1,37 @@
 {
   "id": "attendance",
-  "name": "Anwesenheit & Kalender",
-  "kurzbeschreibung": "Teamkalender, zielgruppengenaue Einladungen über flexible Gruppen & Rollen, 4-Stufen-Rückmeldung, Langzeitabwesenheiten, Live-Check-In und Statistiken.",
-  "version": "2.0.0",
-  "sdkVersion": "2.0",
-  "minCoreVersion": "0.2.0",
+  "name": "Anwesenheit",
+  "kurzbeschreibung": "4-Stufen-Rückmeldungen, Langzeitabwesenheiten, Live-Check-In, Saison-Statistiken und pdfme-Export – nahtlos angedockt an SidelineOS-calendar.",
+  "version": "3.0.0",
+  "sdkVersion": "3.0",
+  "minCoreVersion": "0.3.0",
+  "catalogCategory": "organisation",
   "author": "moritztw",
   "repositoryUrl": "https://github.com/moritztw/SidelineOS-attendance",
   "icon": "clipboard-check",
   "permissions": [
     "db:plugin-schema",
-    "storage:team-rw",
     "notifications:send",
+    "metrics:emit",
+    "ui:entity-slot",
+    "ui:home-widget",
     "ui:account-panel",
-    "ui:club-panel"
+    "ui:space-panel"
   ],
-  "storagePrefix": "attendance",
   "navigation": {
     "surface": "app",
-    "scopes": ["team"],
+    "scopes": ["user", "space"],
+    "section": "organisation",
+    "order": 20,
     "sidebarGroups": [
       {
-        "id": "termine",
-        "label": "Termine",
+        "id": "anwesenheit",
+        "label": "Anwesenheit",
         "items": [
           {
             "id": "overview",
             "label": "Übersicht",
             "routeSegment": "overview"
-          },
-          {
-            "id": "calendar",
-            "label": "Kalender",
-            "routeSegment": "calendar"
           },
           {
             "id": "absences",
@@ -53,20 +52,14 @@
         ]
       },
       {
-        "id": "verwaltung",
-        "label": "Verwaltung",
+        "id": "leitung",
+        "label": "Leitung",
         "items": [
           {
             "id": "checkin",
             "label": "Live-Check-In",
             "routeSegment": "checkin",
-            "requiredTeamRoles": ["TEAM_ADMIN", "STAFF"]
-          },
-          {
-            "id": "editor",
-            "label": "Neuer Termin",
-            "routeSegment": "editor",
-            "requiredTeamRoles": ["TEAM_ADMIN", "STAFF"]
+            "requiredRoles": ["SPACE_ADMIN", "STAFF"]
           }
         ]
       }
@@ -80,13 +73,42 @@
         "routeSegment": "attendance"
       },
       {
-        "id": "attendance-team-config",
-        "target": "club",
+        "id": "attendance-space-config",
+        "target": "space",
         "group": "Module",
         "label": "Anwesenheit, Fristen & Check-In",
         "routeSegment": "attendance",
-        "requiredTeamRoles": ["TEAM_ADMIN"]
+        "requiredRoles": ["SPACE_ADMIN"]
       }
     ]
-  }
+  },
+  "widgets": [
+    {
+      "id": "open-rsvps",
+      "title": "Offene Rückmeldungen",
+      "description": "Anstehende Termine mit ausstehender Zu- oder Absage im Überblick.",
+      "scopes": ["user", "space"],
+      "size": "md",
+      "order": 20,
+      "routeSegment": "overview"
+    }
+  ],
+  "entitySlots": [
+    {
+      "id": "calendar.event.detail.sidebar",
+      "targetEntityType": "event",
+      "label": "Anwesenheit",
+      "labelEn": "Attendance",
+      "order": 10,
+      "placement": "card"
+    },
+    {
+      "id": "calendar.event.card.badges",
+      "targetEntityType": "event",
+      "label": "Anwesenheits-Badge",
+      "labelEn": "Attendance Badge",
+      "order": 10,
+      "placement": "card"
+    }
+  ]
 }

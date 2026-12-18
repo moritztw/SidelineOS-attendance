@@ -16,6 +16,10 @@ const ALLOWED_ARTIFACTS = new Map([
   ['/dist/server.js', { file: 'dist/server.js', contentType: 'application/javascript; charset=utf-8' }],
   ['/migrations/001_init.sql', { file: 'migrations/001_init.sql', contentType: 'text/plain; charset=utf-8' }],
   ['/migrations/002_sdk_v2.sql', { file: 'migrations/002_sdk_v2.sql', contentType: 'text/plain; charset=utf-8' }],
+  [
+    '/migrations/003_sdk_v3_unified_spaces.sql',
+    { file: 'migrations/003_sdk_v3_unified_spaces.sql', contentType: 'text/plain; charset=utf-8' },
+  ],
 ]);
 
 function escapeHtml(value) {
@@ -214,8 +218,12 @@ function renderIndexHtml(manifest, files) {
             <div class="meta-val">SDK ${escapeHtml(manifest.sdkVersion)} · ${escapeHtml(manifest.minCoreVersion)}</div>
           </div>
           <div class="meta-item">
-            <div class="meta-label">Scopes / Storage</div>
-            <div class="meta-val">${escapeHtml((manifest.navigation?.scopes || []).join(', '))}${manifest.storagePrefix ? ` · ${escapeHtml(manifest.storagePrefix)}` : ''}</div>
+            <div class="meta-label">Kategorie / Scopes</div>
+            <div class="meta-val">${escapeHtml(manifest.catalogCategory || 'organisation')} · ${escapeHtml((manifest.navigation?.scopes || []).join(', '))}</div>
+          </div>
+          <div class="meta-item">
+            <div class="meta-label">Widgets / Entity-Slots</div>
+            <div class="meta-val">${escapeHtml((manifest.widgets || []).map((w) => w.id).join(', ') || '—')} · ${escapeHtml((manifest.entitySlots || []).length)} Slot(s)</div>
           </div>
         </div>
         <div class="badges">${permissionsHtml}</div>

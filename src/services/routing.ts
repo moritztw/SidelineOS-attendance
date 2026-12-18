@@ -1,38 +1,33 @@
 export const EVENT_QUERY_PARAM = 'event';
 
-const VALID_DETAIL_TABS = new Set(['overview', 'calendar']);
-
 /**
- * Ermittelt den stabilen Core-Modulpfad für das Attendance-Plugin.
- * SidelineOS-Core validiert `window.location.pathname` strikt auf `/modules/<pluginId>/<tab>`
- * (maximal 2 Segmente unter `/modules/`), lässt aber Query-Parameter (`?event=<id>`)
- * bei Reload, Direktlinks und History-Navigation vollständig unangetastet.
+ * Erzeugt die kanonische URL für einen Termin in SidelineOS-calendar im Space-Kontext.
  */
-export function resolveDetailBasePath(currentTab?: string, currentPathname?: string): string {
-  const normalizedTab = currentTab && VALID_DETAIL_TABS.has(currentTab) ? currentTab : 'overview';
-
-  if (currentPathname) {
-    const clean = currentPathname.replace(/\/+$/, '') || '/';
-    const match = /^\/modules\/attendance\/([^/]+)$/.exec(clean);
-    if (match && VALID_DETAIL_TABS.has(match[1])) {
-      return `/modules/attendance/${match[1]}`;
-    }
-  }
-
-  return `/modules/attendance/${normalizedTab}`;
+export function buildCalendarEventUrl(spaceId: string, eventId: string): string {
+  return `/spaces/${encodeURIComponent(spaceId)}/modules/calendar/event/${encodeURIComponent(eventId)}`;
 }
 
 /**
- * Erzeugt eine reload- und teilbare Deep-Link-URL für die Termindetailansicht.
+ * Erzeugt den Pfad zur Kalender-Startseite des aktuellen Spaces oder /me.
+ */
+export function buildCalendarHomeUrl(spaceId?: string | null): string {
+  if (!spaceId) return '/modules/calendar';
+  return `/spaces/${encodeURIComponent(spaceId)}/modules/calendar`;
+}
+
+/**
+ * Erzeugt eine reload- und teilbare Deep-Link-URL für die Anwesenheits-Detailansicht eines Termins.
  */
 export function buildEventDetailUrl(
   eventId: string,
-  options: { currentTab?: string; currentPathname?: string; currentSearch?: string } = {}
+  options: { spaceId?: string | null; currentTab?: string; currentPathname?: string; currentSearch?: string } = {}
 ): string {
-  const pathname = resolveDetailBasePath(
-    options.currentTab,
-    options.currentPathname ?? (typeof window !== 'undefined' ? window.location.pathname : undefined)
-  );
+  const defaultPath = options.spaceId
+    ? `/spaces/${encodeURIComponent(options.spaceId)}/modules/attendance/${options.currentTab || 'overview'}`
+    : `/modules/attendance/${options.currentTab || 'overview'}`;
+  const pathname =
+    options.currentPathname ??
+    (typeof window !== 'undefined' ? window.location.pathname : defaultPath);
   const params = new URLSearchParams(
     options.currentSearch ?? (typeof window !== 'undefined' ? window.location.search : '')
   );
@@ -42,14 +37,17 @@ export function buildEventDetailUrl(
 }
 
 /**
- * Entfernt den `event`-Parameter aus der aktuellen URL und liefert die Basis-Tab-URL.
+ * Entfernt den `event`-Parameter aus der aktuellen URL.
  */
 export function buildTabBaseUrl(
-  options: { currentTab?: string; currentPathname?: string; currentSearch?: string } = {}
+  options: { spaceId?: string | null; currentTab?: string; currentPathname?: string; currentSearch?: string } = {}
 ): string {
-  const rawPathname =
-    options.currentPathname ?? (typeof window !== 'undefined' ? window.location.pathname : '');
-  const pathname = rawPathname || resolveDetailBasePath(options.currentTab);
+  const defaultPath = options.spaceId
+    ? `/spaces/${encodeURIComponent(options.spaceId)}/modules/attendance/${options.currentTab || 'overview'}`
+    : `/modules/attendance/${options.currentTab || 'overview'}`;
+  const pathname =
+    options.currentPathname ??
+    (typeof window !== 'undefined' ? window.location.pathname : defaultPath);
   const params = new URLSearchParams(
     options.currentSearch ?? (typeof window !== 'undefined' ? window.location.search : '')
   );
@@ -59,7 +57,7 @@ export function buildTabBaseUrl(
 }
 
 /**
- * Liest eine Termin-ID aus `window.location.search` (`?event=<id>`) oder optionalem Hash (`#event=<id>`).
+ * Liest eine Termin-ID aus `window.location.search` (`?event=<id>`) oder Hash (`#event=<id>`).
  */
 export function readEventIdFromUrl(locationLike?: { search: string; hash?: string }): string | null {
   const loc =
@@ -88,8 +86,7 @@ export function readEventIdFromUrl(locationLike?: { search: string; hash?: strin
 }
 
 /**
- * Erkennt Modifikator-Klicks (Neuer Tab / Neues Fenster / Rechtsklick),
- * damit native `<a>`-Links auf Termine vollständig wie echte Browser-Links funktionieren.
+ * Erkennt Modifikator-Klicks (Neuer Tab / Neues Fenster / Rechtsklick).
  */
 export function isModifiedLinkClick(event: {
   metaKey?: boolean;

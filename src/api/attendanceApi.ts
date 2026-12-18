@@ -1,4 +1,4 @@
-import type { TeamRolle } from '@sidelineos/plugin-sdk';
+import type { MemberSpaceSummary, SpaceRolle } from '@sidelineos/plugin-sdk';
 import type {
   AbsenceReasonType,
   AttendanceCheckIn,
@@ -6,19 +6,19 @@ import type {
   AttendanceResponse,
   AttendanceSeason,
   AttendanceStatus,
+  CalendarEventSnapshot,
   CheckInStatus,
-  CoreAttachmentBridgeAdapter,
-  EventAttachment,
-  EventCategory,
+  EntityBadgeSummary,
   EventDetailView,
   EventSummaryView,
+  EventTargetCriteria,
   LongTermAbsence,
   NonInvitedVisibility,
-  RecurrenceKind,
+  PersonalEventAttendanceItem,
   ResponseVisibility,
   RosterMember,
+  SpaceAttendanceSettings,
   StatsReport,
-  TeamAttendanceSettings,
   UserAttendanceSettings,
 } from '../types.ts';
 
@@ -26,13 +26,7 @@ const PLUGIN_ID = 'attendance';
 
 export type ApiFetchFn = (subPfad: string, init?: RequestInit) => Promise<Response>;
 
-export async function pluginApi<T>(
-  teamId: string,
-  pfad: string,
-  init: RequestInit = {},
-  customApiFetch?: ApiFetchFn
-): Promise<T> {
-  const cleanPath = pfad.startsWith('/') ? pfad : `/${pfad}`;
+function buildRequestInit(init: RequestInit = {}): RequestInit {
   const headers: Record<string, string> = {
     'X-Requested-With': 'XMLHttpRequest',
   };
@@ -52,55 +46,68 @@ export async function pluginApi<T>(
       Object.assign(headers, init.headers);
     }
   }
+  return { ...init, headers };
+}
 
-  const requestInit: RequestInit = {
-    ...init,
-    headers,
-  };
-
-  const res = customApiFetch
-    ? await customApiFetch(cleanPath, requestInit)
-    : await fetch(
-        `/api/v2/plugins/${PLUGIN_ID}/teams/${encodeURIComponent(teamId)}${cleanPath}`,
-        {
-          ...requestInit,
-          credentials: 'include',
-        }
-      );
-
+async function parseApiResponse<T>(res: Response): Promise<T> {
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { fehler?: string; code?: string };
+    const body = (await res.json().catch(() => ({}))) as {
+      fehler?: string;
+      code?: string;
+      lockOwnerNode?: string;
+    };
     const message =
       body.fehler ??
-      (res.status === 413
-        ? 'Speicherlimit des Vereins erreicht.'
+      (res.status === 423
+        ? `Dieser Space ist vorübergehend gesperrt${body.lockOwnerNode ? ` (${body.lockOwnerNode})` : ''}.`
         : res.status === 409
-          ? 'Dieses Team ist archiviert und schreibgeschützt.'
-          : `HTTP ${res.status}`);
+          ? 'Dieser Space ist archiviert und schreibgeschützt.'
+          : res.status === 403
+            ? 'Fehlende Berechtigung für diese Aktion.'
+            : `HTTP ${res.status}`);
     throw new Error(message);
   }
   return (await res.json()) as T;
 }
 
-export async function syncRosterWithPlugin(
-  teamId: string,
-  members: RosterMember[],
-  apiFetch?: ApiFetchFn
-): Promise<void> {
-  if (members.length === 0) return;
-  await pluginApi(
-    teamId,
-    '/roster-sync',
-    {
-      method: 'POST',
-      body: JSON.stringify({ members }),
-    },
-    apiFetch
-  );
+export async function spacePluginApi<T>(
+  spaceId: string,
+  pfad: string,
+  init: RequestInit = {},
+  customApiFetch?: ApiFetchFn
+): Promise<T> {
+  const cleanPath = pfad.startsWith('/') ? pfad : `/${pfad}`;
+  const requestInit = buildRequestInit(init);
+  const res = customApiFetch
+    ? await customApiFetch(cleanPath, requestInit)
+    : await fetch(
+        `/api/v3/plugins/${PLUGIN_ID}/spaces/${encodeURIComponent(spaceId)}${cleanPath}`,
+        {
+          ...requestInit,
+          credentials: 'include',
+        }
+      );
+  return parseApiResponse<T>(res);
+}
+
+export async function userPluginApi<T>(
+  pfad: string,
+  init: RequestInit = {},
+  customApiFetch?: ApiFetchFn
+): Promise<T> {
+  const cleanPath = pfad.startsWith('/') ? pfad : `/${pfad}`;
+  const requestInit = buildRequestInit(init);
+  const res = customApiFetch
+    ? await customApiFetch(cleanPath, requestInit)
+    : await fetch(`/api/v3/plugins/${PLUGIN_ID}/me${cleanPath}`, {
+        ...requestInit,
+        credentials: 'include',
+      });
+  return parseApiResponse<T>(res);
 }
 
 export interface BootstrapPayload {
-  settings: TeamAttendanceSettings;
+  settings: SpaceAttendanceSettings;
   userSettings: UserAttendanceSettings;
   events: EventSummaryView[];
   absences: LongTermAbsence[];
@@ -108,70 +115,93 @@ export interface BootstrapPayload {
   groups: AttendanceGroup[];
   seasons: AttendanceSeason[];
   activeSeason: string;
-  storageAvailable: boolean;
+}
+
+export interface PersonalOverviewPayload {
+  events: PersonalEventAttendanceItem[];
+  absences: LongTermAbsence[];
+  spaces: MemberSpaceSummary[];
 }
 
 export function fetchBootstrap(
-  teamId: string,
+  spaceId: string,
   season?: string,
   apiFetch?: ApiFetchFn
 ): Promise<BootstrapPayload> {
   const qs = season ? `?season=${encodeURIComponent(season)}` : '';
-  return pluginApi<BootstrapPayload>(teamId, `/bootstrap${qs}`, {}, apiFetch);
+  return spacePluginApi<BootstrapPayload>(spaceId, `/bootstrap${qs}`, {}, apiFetch);
 }
 
-export function fetchEventDetail(
-  teamId: string,
-  eventId: string,
+export function fetchPersonalOverview(
+  apiFetch?: ApiFetchFn
+): Promise<PersonalOverviewPayload> {
+  return userPluginApi<PersonalOverviewPayload>('/me/overview', {}, apiFetch);
+}
+
+export function syncCalendarSnapshotsInSpace(
+  spaceId: string,
+  events: CalendarEventSnapshot[],
+  apiFetch?: ApiFetchFn
+): Promise<{ synced: number; eventIds: string[] }> {
+  if (events.length === 0) return Promise.resolve({ synced: 0, eventIds: [] });
+  return spacePluginApi(
+    spaceId,
+    '/events/sync',
+    { method: 'POST', body: JSON.stringify({ events }) },
+    apiFetch
+  );
+}
+
+export function syncCalendarSnapshotsInUserScope(
+  events: CalendarEventSnapshot[],
+  apiFetch?: ApiFetchFn
+): Promise<{ synced: number }> {
+  if (events.length === 0) return Promise.resolve({ synced: 0 });
+  return userPluginApi(
+    '/me/sync-events',
+    { method: 'POST', body: JSON.stringify({ events }) },
+    apiFetch
+  );
+}
+
+export function ensureEntityDetail(
+  spaceId: string,
+  snapshot: CalendarEventSnapshot,
   apiFetch?: ApiFetchFn
 ): Promise<EventDetailView> {
-  return pluginApi<EventDetailView>(teamId, `/events/${encodeURIComponent(eventId)}`, {}, apiFetch);
-}
-
-export interface SaveEventPayload {
-  title: string;
-  description: string;
-  category: EventCategory;
-  location: string;
-  season: string;
-  startsAt: string;
-  endsAt: string;
-  cutoffMinutesOverride: number | null;
-  targetAll: boolean;
-  targetGroups: string[];
-  targetPositions: string[];
-  targetRoles: TeamRolle[];
-  targetUserUuids: string[];
-  recurrenceKind?: RecurrenceKind;
-  untilDate?: string;
-  attachments?: Array<{ title: string; url: string }>;
-}
-
-export function createEvent(
-  teamId: string,
-  payload: SaveEventPayload,
-  apiFetch?: ApiFetchFn
-): Promise<{ eventIds: string[]; seriesId: string | null; count: number }> {
-  return pluginApi(
-    teamId,
-    '/events',
+  return spacePluginApi<EventDetailView>(
+    spaceId,
+    `/entities/${encodeURIComponent(snapshot.eventId)}/ensure`,
     {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify(snapshot),
     },
     apiFetch
   );
 }
 
-export function updateEvent(
-  teamId: string,
+export function fetchEventDetail(
+  spaceId: string,
   eventId: string,
-  payload: Partial<SaveEventPayload>,
   apiFetch?: ApiFetchFn
-): Promise<{ ok: boolean }> {
-  return pluginApi(
-    teamId,
-    `/events/${encodeURIComponent(eventId)}`,
+): Promise<EventDetailView> {
+  return spacePluginApi<EventDetailView>(
+    spaceId,
+    `/entities/${encodeURIComponent(eventId)}`,
+    {},
+    apiFetch
+  );
+}
+
+export function updateEntityRules(
+  spaceId: string,
+  eventId: string,
+  payload: Partial<EventTargetCriteria> & { cutoffMinutesOverride?: number | null },
+  apiFetch?: ApiFetchFn
+): Promise<EventDetailView> {
+  return spacePluginApi<EventDetailView>(
+    spaceId,
+    `/entities/${encodeURIComponent(eventId)}/rules`,
     {
       method: 'PATCH',
       body: JSON.stringify(payload),
@@ -180,29 +210,20 @@ export function updateEvent(
   );
 }
 
-export function deleteEvent(
-  teamId: string,
-  eventId: string,
-  scope: 'single' | 'series' = 'single',
-  apiFetch?: ApiFetchFn
-): Promise<{ ok: boolean }> {
-  return pluginApi(
-    teamId,
-    `/events/${encodeURIComponent(eventId)}?scope=${encodeURIComponent(scope)}`,
-    { method: 'DELETE' },
-    apiFetch
-  );
-}
-
 export function submitRsvp(
-  teamId: string,
+  spaceId: string,
   eventId: string,
-  payload: { status: AttendanceStatus; comment: string; targetUserUuid?: string },
+  payload: {
+    status: AttendanceStatus;
+    comment: string;
+    targetUserUuid?: string;
+    eventSnapshot?: CalendarEventSnapshot;
+  },
   apiFetch?: ApiFetchFn
 ): Promise<{ ok: boolean; response: AttendanceResponse }> {
-  return pluginApi(
-    teamId,
-    `/events/${encodeURIComponent(eventId)}/rsvp`,
+  return spacePluginApi(
+    spaceId,
+    `/entities/${encodeURIComponent(eventId)}/rsvp`,
     {
       method: 'PUT',
       body: JSON.stringify(payload),
@@ -212,14 +233,14 @@ export function submitRsvp(
 }
 
 export function saveCheckIn(
-  teamId: string,
+  spaceId: string,
   eventId: string,
   payload: { userUuid: string; actualStatus: CheckInStatus; note?: string },
   apiFetch?: ApiFetchFn
 ): Promise<{ checkin: AttendanceCheckIn }> {
-  return pluginApi(
-    teamId,
-    `/events/${encodeURIComponent(eventId)}/checkins`,
+  return spacePluginApi(
+    spaceId,
+    `/entities/${encodeURIComponent(eventId)}/checkins`,
     {
       method: 'PUT',
       body: JSON.stringify(payload),
@@ -229,7 +250,7 @@ export function saveCheckIn(
 }
 
 export function createAbsence(
-  teamId: string,
+  spaceId: string,
   payload: {
     reasonType: AbsenceReasonType;
     reasonText: string;
@@ -239,24 +260,21 @@ export function createAbsence(
   },
   apiFetch?: ApiFetchFn
 ): Promise<{ absence: LongTermAbsence; autoUpdatedEvents: number }> {
-  return pluginApi(
-    teamId,
+  return spacePluginApi(
+    spaceId,
     '/absences',
-    {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    },
+    { method: 'POST', body: JSON.stringify(payload) },
     apiFetch
   );
 }
 
 export function deleteAbsence(
-  teamId: string,
+  spaceId: string,
   absenceId: string,
   apiFetch?: ApiFetchFn
 ): Promise<{ ok: boolean }> {
-  return pluginApi(
-    teamId,
+  return spacePluginApi(
+    spaceId,
     `/absences/${encodeURIComponent(absenceId)}`,
     { method: 'DELETE' },
     apiFetch
@@ -264,43 +282,45 @@ export function deleteAbsence(
 }
 
 export function fetchStatsReport(
-  teamId: string,
+  spaceId: string,
   params: { season: string; from?: string; to?: string },
   apiFetch?: ApiFetchFn
 ): Promise<StatsReport> {
   const qs = new URLSearchParams({ season: params.season });
   if (params.from) qs.set('from', params.from);
   if (params.to) qs.set('to', params.to);
-  return pluginApi<StatsReport>(teamId, `/stats?${qs.toString()}`, {}, apiFetch);
+  return spacePluginApi<StatsReport>(spaceId, `/stats?${qs.toString()}`, {}, apiFetch);
 }
 
 export function fetchStatsCsvExport(
-  teamId: string,
+  spaceId: string,
   params: { season: string; from?: string; to?: string },
   apiFetch?: ApiFetchFn
 ): Promise<{ filename: string; csv: string }> {
   const qs = new URLSearchParams({ season: params.season });
   if (params.from) qs.set('from', params.from);
   if (params.to) qs.set('to', params.to);
-  return pluginApi(teamId, `/stats/export?${qs.toString()}`, {}, apiFetch);
+  return spacePluginApi(spaceId, `/stats/export?${qs.toString()}`, {}, apiFetch);
 }
 
 export function fetchAttendanceSettings(
-  teamId: string | null,
+  spaceId: string | null,
   apiFetch?: ApiFetchFn
 ): Promise<{
-  settings: TeamAttendanceSettings;
+  settings: SpaceAttendanceSettings;
   userSettings: UserAttendanceSettings;
   groups: AttendanceGroup[];
   seasons: AttendanceSeason[];
   activeSeason: string;
 }> {
-  const qs = teamId ? `?teamId=${encodeURIComponent(teamId)}` : '';
-  return pluginApi(teamId ?? '__account__', `/settings${qs}`, {}, apiFetch);
+  const qs = spaceId ? `?spaceId=${encodeURIComponent(spaceId)}` : '';
+  return spaceId
+    ? spacePluginApi(spaceId, `/settings${qs}`, {}, apiFetch)
+    : userPluginApi(`/settings${qs}`, {}, apiFetch);
 }
 
-export function updateTeamSettings(
-  teamId: string,
+export function updateSpaceSettings(
+  spaceId: string,
   payload: {
     nonInvitedVisibility: NonInvitedVisibility;
     responseVisibility: ResponseVisibility;
@@ -309,204 +329,174 @@ export function updateTeamSettings(
     reminderHoursBefore: number;
   },
   apiFetch?: ApiFetchFn
-): Promise<{ settings: TeamAttendanceSettings }> {
-  return pluginApi(
-    teamId,
+): Promise<{ settings: SpaceAttendanceSettings }> {
+  return spacePluginApi(
+    spaceId,
     '/settings',
-    {
-      method: 'PUT',
-      body: JSON.stringify({ ...payload, teamId }),
-    },
+    { method: 'PUT', body: JSON.stringify({ ...payload, spaceId }) },
     apiFetch
   );
 }
 
 export function updateUserSettings(
-  teamId: string | null,
+  spaceId: string | null,
   payload: { notifyOnInvite: boolean; notifyBeforeCutoff: boolean },
   apiFetch?: ApiFetchFn
 ): Promise<{ userSettings: UserAttendanceSettings }> {
-  return pluginApi(
-    teamId ?? '__account__',
-    '/settings/user',
-    {
-      method: 'PUT',
-      body: JSON.stringify({ ...payload, ...(teamId ? { teamId } : {}) }),
-    },
-    apiFetch
-  );
+  const body = JSON.stringify({ ...payload, ...(spaceId ? { spaceId } : {}) });
+  return spaceId
+    ? spacePluginApi(spaceId, '/settings/user', { method: 'PUT', body }, apiFetch)
+    : userPluginApi('/settings/user', { method: 'PUT', body }, apiFetch);
 }
 
 export function createGroup(
-  teamId: string,
+  spaceId: string,
   payload: { label: string; slug?: string },
   apiFetch?: ApiFetchFn
 ): Promise<{ group: AttendanceGroup }> {
-  return pluginApi(
-    teamId,
+  return spacePluginApi(
+    spaceId,
     '/groups',
-    {
-      method: 'POST',
-      body: JSON.stringify({ ...payload, teamId }),
-    },
+    { method: 'POST', body: JSON.stringify({ ...payload, spaceId }) },
     apiFetch
   );
 }
 
 export function deleteGroup(
-  teamId: string,
+  spaceId: string,
   slug: string,
   apiFetch?: ApiFetchFn
 ): Promise<{ ok: boolean }> {
-  return pluginApi(
-    teamId,
-    `/groups/${encodeURIComponent(slug)}?teamId=${encodeURIComponent(teamId)}`,
+  return spacePluginApi(
+    spaceId,
+    `/groups/${encodeURIComponent(slug)}?spaceId=${encodeURIComponent(spaceId)}`,
     { method: 'DELETE' },
     apiFetch
   );
 }
 
 export function createSeason(
-  teamId: string,
+  spaceId: string,
   payload: { label: string; seasonKey?: string; setActive?: boolean },
   apiFetch?: ApiFetchFn
 ): Promise<{ seasons: AttendanceSeason[]; activeSeason: string }> {
-  return pluginApi(
-    teamId,
+  return spacePluginApi(
+    spaceId,
     '/seasons',
-    {
-      method: 'POST',
-      body: JSON.stringify({ ...payload, teamId }),
-    },
+    { method: 'POST', body: JSON.stringify({ ...payload, spaceId }) },
     apiFetch
   );
 }
 
 export function activateSeason(
-  teamId: string,
+  spaceId: string,
   seasonKey: string,
   apiFetch?: ApiFetchFn
 ): Promise<{ seasons: AttendanceSeason[]; activeSeason: string }> {
-  return pluginApi(
-    teamId,
+  return spacePluginApi(
+    spaceId,
     `/seasons/${encodeURIComponent(seasonKey)}/activate`,
-    {
-      method: 'PUT',
-      body: JSON.stringify({ teamId }),
-    },
+    { method: 'PUT', body: JSON.stringify({ spaceId }) },
     apiFetch
   );
 }
 
 export function triggerDueReminders(
-  teamId: string,
+  spaceId: string,
   apiFetch?: ApiFetchFn
 ): Promise<{ batchesSent: number; recipientsNotified: number }> {
-  return pluginApi(
-    teamId,
+  return spacePluginApi(
+    spaceId,
     '/reminders/dispatch',
-    {
-      method: 'POST',
-      body: JSON.stringify({ teamId }),
-    },
+    { method: 'POST', body: JSON.stringify({ spaceId }) },
     apiFetch
   );
 }
 
-/**
- * Erzeugt die Attachment-Adapter-Instanz für ein Team (Web-Links & Core-Storage v2).
- */
-export function createEventAttachmentAdapter(
-  teamId: string,
-  options: { isStorageAvailable?: boolean; apiFetch?: ApiFetchFn } = {}
-): CoreAttachmentBridgeAdapter {
-  const apiFetch = options.apiFetch;
-  return {
-    isStorageAvailable: options.isStorageAvailable ?? true,
-    async listForEvent(eventId: string): Promise<EventAttachment[]> {
-      const detail = await fetchEventDetail(teamId, eventId, apiFetch);
-      return detail.attachments;
-    },
-    async addLink(eventId: string, input: { title: string; url: string }): Promise<EventAttachment> {
-      const res = await pluginApi<{ attachment: EventAttachment }>(
-        teamId,
-        `/events/${encodeURIComponent(eventId)}/attachments`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ kind: 'LINK', title: input.title, url: input.url }),
-        },
-        apiFetch
-      );
-      return res.attachment;
-    },
-    async uploadFile(eventId: string, file: File, title?: string): Promise<EventAttachment> {
-      const presign = await pluginApi<{
-        uploadUrl: string;
-        storageKey: string;
-        expiresIn: number;
-      }>(
-        teamId,
-        `/events/${encodeURIComponent(eventId)}/attachments/presign-upload`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            fileName: file.name,
-            contentType: file.type || 'application/octet-stream',
-            fileSizeBytes: file.size,
-          }),
-        },
-        apiFetch
-      );
-
-      const uploadRes = await fetch(presign.uploadUrl, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': file.type || 'application/octet-stream',
-        },
-        body: file,
-      });
-      if (!uploadRes.ok) {
-        throw new Error(`Datei-Upload fehlgeschlagen (HTTP ${uploadRes.status}).`);
-      }
-
-      const res = await pluginApi<{ attachment: EventAttachment }>(
-        teamId,
-        `/events/${encodeURIComponent(eventId)}/attachments`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            kind: 'STORAGE_FILE',
-            title: (title ?? file.name).trim() || file.name,
-            storageKey: presign.storageKey,
-            fileSizeBytes: file.size,
-            mimeType: file.type || 'application/octet-stream',
-          }),
-        },
-        apiFetch
-      );
-      return res.attachment;
-    },
-    async getDownloadUrl(
-      eventId: string,
-      attachmentId: string
-    ): Promise<{ url: string; expiresIn: number }> {
-      return pluginApi<{ url: string; expiresIn: number }>(
-        teamId,
-        `/events/${encodeURIComponent(eventId)}/attachments/${encodeURIComponent(attachmentId)}/download-url`,
-        {
-          method: 'POST',
-          body: JSON.stringify({}),
-        },
-        apiFetch
-      );
-    },
-    async remove(eventId: string, attachmentId: string): Promise<void> {
-      await pluginApi(
-        teamId,
-        `/events/${encodeURIComponent(eventId)}/attachments/${encodeURIComponent(attachmentId)}`,
-        { method: 'DELETE' },
-        apiFetch
-      );
-    },
-  };
+export function emitPdfmeExportMetric(
+  spaceId: string | null,
+  apiFetch?: ApiFetchFn
+): Promise<void> {
+  const call = spaceId
+    ? spacePluginApi(spaceId, '/metrics/pdfme-export', { method: 'POST', body: '{}' }, apiFetch)
+    : userPluginApi('/metrics/pdfme-export', { method: 'POST', body: '{}' }, apiFetch);
+  return call.then(() => undefined).catch(() => undefined);
 }
+
+export function syncRosterWithPlugin(
+  spaceId: string,
+  members: RosterMember[],
+  apiFetch?: ApiFetchFn
+): Promise<void> {
+  if (members.length === 0) return Promise.resolve();
+  return spacePluginApi(
+    spaceId,
+    '/roster-sync',
+    { method: 'POST', body: JSON.stringify({ members }) },
+    apiFetch
+  ).then(() => undefined);
+}
+
+// ---------------------------------------------------------------------------
+// Coalesced 25ms Batcher für `calendar.event.card.badges` (verhindert N+1-Requests)
+// ---------------------------------------------------------------------------
+interface PendingBadgeEntry {
+  eventId: string;
+  resolve: (summary: EntityBadgeSummary | null) => void;
+}
+
+const badgeBatchQueues = new Map<
+  string,
+  {
+    timer: ReturnType<typeof setTimeout> | null;
+    entries: PendingBadgeEntry[];
+    apiFetch?: ApiFetchFn;
+  }
+>();
+
+export function fetchEntityBadgeSummaryBatched(
+  spaceId: string,
+  eventId: string,
+  apiFetch?: ApiFetchFn
+): Promise<EntityBadgeSummary | null> {
+  return new Promise((resolve) => {
+    let bucket = badgeBatchQueues.get(spaceId);
+    if (!bucket) {
+      bucket = { timer: null, entries: [], apiFetch };
+      badgeBatchQueues.set(spaceId, bucket);
+    }
+    bucket.apiFetch = apiFetch ?? bucket.apiFetch;
+    bucket.entries.push({ eventId, resolve });
+
+    if (!bucket.timer) {
+      bucket.timer = setTimeout(async () => {
+        const current = badgeBatchQueues.get(spaceId);
+        badgeBatchQueues.delete(spaceId);
+        if (!current || current.entries.length === 0) return;
+
+        const uniqueIds = Array.from(new Set(current.entries.map((e) => e.eventId)));
+        try {
+          const res = await spacePluginApi<{ summaries: EntityBadgeSummary[] }>(
+            spaceId,
+            '/entities/summary',
+            {
+              method: 'POST',
+              body: JSON.stringify({ eventIds: uniqueIds }),
+            },
+            current.apiFetch
+          );
+          const map = new Map(res.summaries.map((s) => [s.eventId, s]));
+          for (const entry of current.entries) {
+            entry.resolve(map.get(entry.eventId) ?? null);
+          }
+        } catch {
+          for (const entry of current.entries) {
+            entry.resolve(null);
+          }
+        }
+      }, 25);
+    }
+  });
+}
+
+export type { SpaceRolle };

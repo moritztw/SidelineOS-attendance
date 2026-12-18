@@ -4,52 +4,59 @@ import type {
   NotificationPayload,
   PluginBackendKontext,
   PluginDbScope,
+  PluginSearchResultItem,
   SidelineBackendPlugin,
-  TeamRolle,
+  SpaceRolle,
 } from '@sidelineos/plugin-sdk';
 import manifest from '../plugin.json';
 
 const initSql = fs.readFileSync(new URL('../migrations/001_init.sql', import.meta.url), 'utf8');
 const sdkV2Sql = fs.readFileSync(new URL('../migrations/002_sdk_v2.sql', import.meta.url), 'utf8');
+const sdkV3Sql = fs.readFileSync(
+  new URL('../migrations/003_sdk_v3_unified_spaces.sql', import.meta.url),
+  'utf8'
+);
 
 import { findMatchingAbsenceForEvent, isValidIsoDateOnly } from './services/absences.ts';
 import { canEditRsvp, getCutoffDeadlineIso, getEffectiveCutoffMinutes } from './services/cutoff.ts';
-import { generateSeriesOccurrences } from './services/recurrence.ts';
 import { findDueReminders } from './services/reminders.ts';
 import { buildStatsCsv, calculateStatsReport } from './services/stats.ts';
 import { resolveInvitedUserUuids } from './services/targeting.ts';
 import {
+  buildCalendarEventUri,
+  extractEventIdFromUri,
+  isGuestRole,
   isStaffRole,
+  normalizeCalendarStatus,
+  normalizeEventCategory,
   normalizeLegacyRole,
   normalizeLegacyStatus,
   type AbsenceReasonType,
-  type AttachmentKind,
   type AttendanceCheckIn,
   type AttendanceEvent,
   type AttendanceGroup,
   type AttendanceResponse,
   type AttendanceSeason,
   type AttendanceStatus,
+  type CalendarEventSnapshot,
   type CheckInStatus,
-  type EventAttachment,
-  type EventCategory,
+  type EntityBadgeSummary,
   type EventDetailView,
   type EventParticipantView,
   type EventSummaryView,
   type LongTermAbsence,
   type NonInvitedVisibility,
-  type RecurrenceKind,
+  type PersonalEventAttendanceItem,
   type ReminderLogEntry,
   type ResponseVisibility,
   type RosterMember,
-  type TeamAttendanceSettings,
+  type SpaceAttendanceSettings,
   type UserAttendanceSettings,
 } from './types.ts';
 
 const VALID_STATUSES = new Set<AttendanceStatus>(['PRESENT', 'INACTIVE', 'UNCERTAIN', 'ABSENT']);
 const VALID_CHECKIN_STATUSES = new Set<CheckInStatus>(['PRESENT', 'INACTIVE', 'ABSENT']);
-const VALID_CATEGORIES = new Set<EventCategory>(['TRAINING', 'MEETING', 'GAME', 'OTHER']);
-const VALID_ROLES = new Set<TeamRolle>(['TEAM_ADMIN', 'STAFF', 'MEMBER']);
+const VALID_ROLES = new Set<SpaceRolle>(['SPACE_ADMIN', 'STAFF', 'MEMBER', 'GUEST']);
 const VALID_ABSENCE_TYPES = new Set<AbsenceReasonType>(['VACATION', 'INJURY', 'PERSONAL']);
 
 function parseJsonArray<T>(raw: unknown): T[] {
@@ -79,41 +86,13 @@ function sanitizeSlug(raw: string): string {
     .slice(0, 64);
 }
 
-function sanitizeFilename(raw: string): string {
-  const base = raw.split(/[\\/]/).pop() ?? 'datei';
-  const cleaned = base.replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^\.+/, '');
-  return (cleaned || 'datei').slice(0, 80);
-}
-
-function extractStorageError(err: unknown): { status: number; code?: string; message: string } {
-  const e = err as { statusCode?: number; status?: number; code?: string; message?: string } | null;
-  const code = typeof e?.code === 'string' ? e.code : undefined;
-  const status =
-    typeof e?.statusCode === 'number'
-      ? e.statusCode
-      : typeof e?.status === 'number'
-        ? e.status
-        : code === 'STORAGE_QUOTA_EXCEEDED'
-          ? 413
-          : code === 'TEAM_ARCHIVED_READ_ONLY'
-            ? 409
-            : 500;
-  const message =
-    typeof e?.message === 'string' && e.message.trim()
-      ? e.message
-      : code === 'STORAGE_QUOTA_EXCEEDED'
-        ? 'Speicherlimit des Vereins erreicht.'
-        : 'Storage-Operation fehlgeschlagen.';
-  return { status, code, message };
-}
-
-function mapTeamSettings(teamId: string, row?: Record<string, unknown>): TeamAttendanceSettings {
+function mapSpaceSettings(spaceId: string, row?: Record<string, unknown>): SpaceAttendanceSettings {
   return {
-    teamId,
+    spaceId,
     nonInvitedVisibility:
       row?.non_invited_visibility === 'HIDDEN' ? 'HIDDEN' : ('TRANSPARENT' as NonInvitedVisibility),
     responseVisibility:
-      row?.response_visibility === 'STAFF_ONLY' ? 'STAFF_ONLY' : ('TEAM' as ResponseVisibility),
+      row?.response_visibility === 'STAFF_ONLY' ? 'STAFF_ONLY' : ('SPACE' as ResponseVisibility),
     defaultCutoffMinutes:
       typeof row?.default_cutoff_minutes === 'number' && row.default_cutoff_minutes >= 0
         ? row.default_cutoff_minutes
@@ -128,12 +107,12 @@ function mapTeamSettings(teamId: string, row?: Record<string, unknown>): TeamAtt
 }
 
 function mapUserSettings(
-  teamId: string,
+  spaceId: string,
   userUuid: string,
   row?: Record<string, unknown>
 ): UserAttendanceSettings {
   return {
-    teamId,
+    spaceId,
     userUuid,
     notifyOnInvite: row?.notify_on_invite === undefined ? true : Boolean(row.notify_on_invite),
     notifyBeforeCutoff:
@@ -143,7 +122,7 @@ function mapUserSettings(
 }
 
 function mapRosterRow(row: Record<string, unknown>): RosterMember {
-  const groups = parseJsonArray<unknown>(row.units_json)
+  const tags = parseJsonArray<unknown>(row.units_json)
     .map((g) => String(g ?? '').trim())
     .filter(Boolean);
   return {
@@ -151,7 +130,7 @@ function mapRosterRow(row: Record<string, unknown>): RosterMember {
     vollerName: String(row.voller_name ?? ''),
     benutzername: String(row.benutzername ?? ''),
     rolle: normalizeLegacyRole(row.rolle),
-    groups,
+    tags,
     position: String(row.position ?? ''),
     trikotNummer: String(row.trikot_nummer ?? ''),
     status: normalizeLegacyStatus(row.status),
@@ -160,7 +139,7 @@ function mapRosterRow(row: Record<string, unknown>): RosterMember {
 
 function mapGroupRow(row: Record<string, unknown>): AttendanceGroup {
   return {
-    teamId: String(row.team_id),
+    spaceId: String(row.space_id ?? row.team_id ?? ''),
     slug: String(row.slug),
     label: String(row.label),
     createdAt: row.created_at ? toIsoString(row.created_at) : undefined,
@@ -169,7 +148,7 @@ function mapGroupRow(row: Record<string, unknown>): AttendanceGroup {
 
 function mapSeasonRow(row: Record<string, unknown>): AttendanceSeason {
   return {
-    teamId: String(row.team_id),
+    spaceId: String(row.space_id ?? row.team_id ?? ''),
     seasonKey: String(row.season_key),
     label: String(row.label),
     isActive: Boolean(row.is_active),
@@ -177,24 +156,24 @@ function mapSeasonRow(row: Record<string, unknown>): AttendanceSeason {
   };
 }
 
-function mapEventRow(row: Record<string, unknown>): AttendanceEvent {
+function mapEventLinkRow(row: Record<string, unknown>): AttendanceEvent {
+  const id = String(row.event_id ?? row.id ?? '');
   return {
-    id: String(row.id),
-    teamId: String(row.team_id),
-    season: String(row.season),
-    seriesId: row.series_id ? String(row.series_id) : null,
-    title: String(row.title),
+    id,
+    entityUri: String(row.entity_uri || buildCalendarEventUri(id)),
+    spaceId: String(row.space_id ?? row.team_id ?? ''),
+    season: String(row.season ?? String(new Date().getFullYear())),
+    title: String(row.title ?? ''),
     description: String(row.description ?? ''),
-    category: VALID_CATEGORIES.has(row.category as EventCategory)
-      ? (row.category as EventCategory)
-      : 'TRAINING',
+    category: normalizeEventCategory(row.category),
     location: String(row.location ?? ''),
     startsAt: toIsoString(row.starts_at),
     endsAt: toIsoString(row.ends_at),
+    eventStatus: normalizeCalendarStatus(row.event_status),
     cutoffMinutesOverride:
       typeof row.cutoff_minutes_override === 'number' ? row.cutoff_minutes_override : null,
-    targetAll: Boolean(row.target_all),
-    targetGroups: parseJsonArray<unknown>(row.target_units_json)
+    targetAll: row.target_all === undefined ? true : Boolean(row.target_all),
+    targetGroups: parseJsonArray<unknown>(row.target_groups_json ?? row.target_units_json)
       .map((g) => String(g ?? '').trim())
       .filter(Boolean),
     targetPositions: parseJsonArray<string>(row.target_positions_json).map((p) => String(p)),
@@ -203,16 +182,17 @@ function mapEventRow(row: Record<string, unknown>): AttendanceEvent {
       .filter((r) => VALID_ROLES.has(r)),
     targetUserUuids: parseJsonArray<string>(row.target_user_uuids_json).map((u) => String(u)),
     invitedUserUuids: parseJsonArray<string>(row.invited_user_uuids_json).map((u) => String(u)),
-    createdBy: String(row.created_by),
-    createdAt: toIsoString(row.created_at),
+    syncedAt: toIsoString(row.synced_at ?? row.created_at),
     updatedAt: toIsoString(row.updated_at),
   };
 }
 
 function mapResponseRow(row: Record<string, unknown>): AttendanceResponse {
+  const eventId = String(row.event_id);
   return {
-    eventId: String(row.event_id),
-    teamId: String(row.team_id),
+    eventId,
+    entityUri: String(row.entity_uri || buildCalendarEventUri(eventId)),
+    spaceId: String(row.space_id ?? row.team_id ?? ''),
     userUuid: String(row.user_uuid),
     status: VALID_STATUSES.has(row.status as AttendanceStatus)
       ? (row.status as AttendanceStatus)
@@ -227,9 +207,11 @@ function mapResponseRow(row: Record<string, unknown>): AttendanceResponse {
 }
 
 function mapCheckInRow(row: Record<string, unknown>): AttendanceCheckIn {
+  const eventId = String(row.event_id);
   return {
-    eventId: String(row.event_id),
-    teamId: String(row.team_id),
+    eventId,
+    entityUri: String(row.entity_uri || buildCalendarEventUri(eventId)),
+    spaceId: String(row.space_id ?? row.team_id ?? ''),
     userUuid: String(row.user_uuid),
     actualStatus: VALID_CHECKIN_STATUSES.has(row.actual_status as CheckInStatus)
       ? (row.actual_status as CheckInStatus)
@@ -243,7 +225,7 @@ function mapCheckInRow(row: Record<string, unknown>): AttendanceCheckIn {
 function mapAbsenceRow(row: Record<string, unknown>): LongTermAbsence {
   return {
     id: String(row.id),
-    teamId: String(row.team_id),
+    spaceId: String(row.space_id ?? row.team_id ?? ''),
     userUuid: String(row.user_uuid),
     reasonType: VALID_ABSENCE_TYPES.has(row.reason_type as AbsenceReasonType)
       ? (row.reason_type as AbsenceReasonType)
@@ -255,94 +237,121 @@ function mapAbsenceRow(row: Record<string, unknown>): LongTermAbsence {
   };
 }
 
-function mapAttachmentRow(row: Record<string, unknown>): EventAttachment {
-  const kind: AttachmentKind =
-    row.kind === 'STORAGE_FILE'
-      ? 'STORAGE_FILE'
-      : row.kind === 'CORE_ATTACHMENT'
-        ? 'CORE_ATTACHMENT'
-        : 'LINK';
-  const rawSize = row.file_size_bytes;
-  const fileSizeBytes =
-    typeof rawSize === 'number' && Number.isFinite(rawSize)
-      ? rawSize
-      : typeof rawSize === 'string' && rawSize.trim() && Number.isFinite(Number(rawSize))
-        ? Number(rawSize)
-        : null;
-  return {
-    id: String(row.id),
-    eventId: String(row.event_id),
-    teamId: String(row.team_id),
-    kind,
-    title: String(row.title),
-    url: String(row.url ?? ''),
-    coreAttachmentId: row.core_attachment_id ? String(row.core_attachment_id) : null,
-    storageKey: row.storage_key ? String(row.storage_key) : null,
-    fileSizeBytes,
-    mimeType: row.mime_type ? String(row.mime_type) : null,
-    createdBy: String(row.created_by),
-    createdAt: toIsoString(row.created_at),
-  };
-}
-
-function isSafeHttpUrl(rawUrl: string): boolean {
+async function safeEmitMetric(
+  ctx: PluginBackendKontext,
+  metricKey: string,
+  amount = 1
+): Promise<void> {
+  if (!ctx.metrics || !ctx.hasPermission('metrics:emit')) return;
   try {
-    const parsed = new URL(rawUrl);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    await ctx.metrics.increment(metricKey, amount);
   } catch {
-    return false;
+    // DSGVO-Metrikfehler blockieren keine fachlichen Operationen
   }
 }
 
-async function getTeamSettings(db: PluginDbScope, teamId: string): Promise<TeamAttendanceSettings> {
-  const res = await db.query<Record<string, unknown>>(
-    `SELECT * FROM mod_attendance_team_settings WHERE team_id = $1`,
-    [teamId]
-  );
-  return mapTeamSettings(teamId, res.rows[0]);
+async function safeSendNotification(
+  ctx: PluginBackendKontext,
+  payload: NotificationPayload
+): Promise<void> {
+  if (!ctx.notifications || !ctx.hasPermission('notifications:send')) {
+    return;
+  }
+  try {
+    await ctx.notifications.send(payload);
+  } catch {
+    // Benachrichtigungsfehler blockieren keine fachlichen Kern-Operationen
+  }
 }
 
-async function getRoster(db: PluginDbScope, teamId: string): Promise<RosterMember[]> {
+function buildReadOnlyErrorResponse(ctx: PluginBackendKontext): { status: number; body: unknown } {
+  if (ctx.space?.status === 'LOCKED') {
+    return {
+      status: 423,
+      body: {
+        fehler: 'Dieser Space ist vorübergehend gesperrt (Ausgecheckt).',
+        code: 'SPACE_LOCKED',
+        lockOwnerNode: ctx.lockInfo?.ownerNode ?? ctx.space.lockOwnerNode ?? null,
+        lockExpiresAt: ctx.lockInfo?.expiresAt ?? ctx.space.lockExpiresAt ?? null,
+      },
+    };
+  }
+  if (isGuestRole(ctx.effectiveRole)) {
+    return {
+      status: 403,
+      body: {
+        fehler: 'Gäste haben in diesem Space nur Lesezugriff.',
+        code: 'SPACE_GUEST_READ_ONLY',
+      },
+    };
+  }
+  return {
+    status: 409,
+    body: {
+      fehler: 'Dieser Space ist archiviert und schreibgeschützt.',
+      code: 'SPACE_ARCHIVED',
+    },
+  };
+}
+
+async function getSpaceSettings(
+  db: PluginDbScope,
+  spaceId: string
+): Promise<SpaceAttendanceSettings> {
   const res = await db.query<Record<string, unknown>>(
-    `SELECT * FROM mod_attendance_roster_cache WHERE team_id = $1 ORDER BY voller_name ASC`,
-    [teamId]
+    `SELECT * FROM mod_attendance_team_settings WHERE space_id = $1 OR team_id = $1 LIMIT 1`,
+    [spaceId]
+  );
+  return mapSpaceSettings(spaceId, res.rows[0]);
+}
+
+async function getRoster(db: PluginDbScope, spaceId: string): Promise<RosterMember[]> {
+  const res = await db.query<Record<string, unknown>>(
+    `SELECT * FROM mod_attendance_roster_cache
+     WHERE space_id = $1 OR team_id = $1
+     ORDER BY voller_name ASC`,
+    [spaceId]
   );
   return res.rows.map(mapRosterRow);
 }
 
-async function getGroups(db: PluginDbScope, teamId: string): Promise<AttendanceGroup[]> {
+async function getGroups(db: PluginDbScope, spaceId: string): Promise<AttendanceGroup[]> {
   const res = await db.query<Record<string, unknown>>(
-    `SELECT * FROM mod_attendance_groups WHERE team_id = $1 ORDER BY label ASC`,
-    [teamId]
+    `SELECT * FROM mod_attendance_groups
+     WHERE space_id = $1 OR team_id = $1
+     ORDER BY label ASC`,
+    [spaceId]
   );
   return res.rows.map(mapGroupRow);
 }
 
-async function ensureTeamSeasons(
+async function ensureSpaceSeasons(
   db: PluginDbScope,
-  teamId: string,
+  spaceId: string,
   isReadOnly: boolean
 ): Promise<{ seasons: AttendanceSeason[]; activeSeason: string }> {
   const res = await db.query<Record<string, unknown>>(
-    `SELECT * FROM mod_attendance_seasons WHERE team_id = $1 ORDER BY is_active DESC, season_key DESC`,
-    [teamId]
+    `SELECT * FROM mod_attendance_seasons
+     WHERE space_id = $1 OR team_id = $1
+     ORDER BY is_active DESC, season_key DESC`,
+    [spaceId]
   );
   let seasons = res.rows.map(mapSeasonRow);
 
   if (seasons.length === 0) {
     const defaultKey = String(new Date().getFullYear());
     const fallback: AttendanceSeason = {
-      teamId,
+      spaceId,
       seasonKey: defaultKey,
       label: defaultKey,
       isActive: true,
     };
     if (!isReadOnly) {
       await db.query(
-        `INSERT INTO mod_attendance_seasons (team_id, season_key, label, is_active)
-         VALUES ($1, $2, $3, TRUE)
-         ON CONFLICT (team_id, season_key) DO NOTHING`,
-        [teamId, defaultKey, defaultKey]
+        `INSERT INTO mod_attendance_seasons (team_id, space_id, season_key, label, is_active)
+         VALUES ($1, $1, $2, $3, TRUE)
+         ON CONFLICT (team_id, season_key) DO UPDATE SET space_id = EXCLUDED.space_id`,
+        [spaceId, defaultKey, defaultKey]
       );
     }
     seasons = [fallback];
@@ -354,11 +363,11 @@ async function ensureTeamSeasons(
 
 async function ensureCallerInRoster(
   ctx: PluginBackendKontext,
-  teamId: string,
-  role: TeamRolle,
+  spaceId: string,
+  role: SpaceRolle,
   isReadOnly: boolean
 ): Promise<void> {
-  if (isReadOnly) return;
+  if (isReadOnly || isGuestRole(role)) return;
   const user = ctx.user;
   const metadata = (user.metadata ?? {}) as Record<string, unknown>;
   const position = typeof metadata.position === 'string' ? metadata.position.trim() : '';
@@ -368,15 +377,16 @@ async function ensureCallerInRoster(
       : typeof metadata.jerseyNumber === 'string'
         ? metadata.jerseyNumber.trim()
         : '';
-  const groups = Array.isArray(ctx.userGroups)
-    ? ctx.userGroups.map((g) => String(g ?? '').trim()).filter(Boolean)
+  const tags = Array.isArray(ctx.userTags)
+    ? ctx.userTags.map((g) => String(g ?? '').trim()).filter(Boolean)
     : [];
 
   await ctx.db.query(
     `INSERT INTO mod_attendance_roster_cache (
-       team_id, user_uuid, voller_name, benutzername, rolle, units_json, position, trikot_nummer, status, synced_at
-     ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, 'ACTIVE', NOW())
+       team_id, space_id, user_uuid, voller_name, benutzername, rolle, units_json, position, trikot_nummer, status, synced_at
+     ) VALUES ($1, $1, $2, $3, $4, $5, $6::jsonb, $7, $8, 'ACTIVE', NOW())
      ON CONFLICT (team_id, user_uuid) DO UPDATE SET
+       space_id = EXCLUDED.space_id,
        voller_name = EXCLUDED.voller_name,
        benutzername = EXCLUDED.benutzername,
        rolle = EXCLUDED.rolle,
@@ -395,12 +405,12 @@ async function ensureCallerInRoster(
        status = 'ACTIVE',
        synced_at = NOW()`,
     [
-      teamId,
+      spaceId,
       user.uuid,
       user.vollerName || user.benutzername || user.uuid,
       user.benutzername || user.uuid,
       role,
-      JSON.stringify(groups),
+      JSON.stringify(tags),
       position,
       trikotNummer,
     ]
@@ -409,14 +419,14 @@ async function ensureCallerInRoster(
 
 async function applyAbsencesForEvent(
   db: PluginDbScope,
-  teamId: string,
+  spaceId: string,
   event: AttendanceEvent
 ): Promise<void> {
   if (event.invitedUserUuids.length === 0) return;
 
   const absRes = await db.query<Record<string, unknown>>(
-    `SELECT * FROM mod_attendance_absences WHERE team_id = $1`,
-    [teamId]
+    `SELECT * FROM mod_attendance_absences WHERE space_id = $1 OR team_id = $1`,
+    [spaceId]
   );
   const absences = absRes.rows.map(mapAbsenceRow);
   if (absences.length === 0) return;
@@ -436,25 +446,33 @@ async function applyAbsencesForEvent(
 
     await db.query(
       `INSERT INTO mod_attendance_responses (
-         event_id, team_id, user_uuid, status, comment, source, absence_id, manual_override, updated_by, updated_at
-       ) VALUES ($1, $2, $3, 'ABSENT', $4, 'LONG_TERM_ABSENCE', $5, FALSE, $3, NOW())
+         event_id, entity_uri, team_id, space_id, user_uuid, status, comment, source, absence_id, manual_override, updated_by, updated_at
+       ) VALUES ($1, $2, $3, $3, $4, 'ABSENT', $5, 'LONG_TERM_ABSENCE', $6, FALSE, $4, NOW())
        ON CONFLICT (event_id, user_uuid) DO NOTHING`,
-      [event.id, teamId, userUuid, match.reasonText || match.reasonType, match.id]
+      [
+        event.id,
+        event.entityUri,
+        spaceId,
+        userUuid,
+        match.reasonText || match.reasonType,
+        match.id,
+      ]
     );
   }
 }
 
 async function syncSingleAbsenceToUpcomingEvents(
   db: PluginDbScope,
-  teamId: string,
+  spaceId: string,
   absence: LongTermAbsence,
   now: Date = new Date()
 ): Promise<number> {
   const eventsRes = await db.query<Record<string, unknown>>(
-    `SELECT * FROM mod_attendance_events WHERE team_id = $1 AND starts_at >= $2`,
-    [teamId, now.toISOString()]
+    `SELECT * FROM mod_attendance_event_links
+     WHERE space_id = $1 AND starts_at >= $2 AND event_status <> 'CANCELLED'`,
+    [spaceId, now.toISOString()]
   );
-  const events = eventsRes.rows.map(mapEventRow);
+  const events = eventsRes.rows.map(mapEventLinkRow);
   let appliedCount = 0;
 
   for (const ev of events) {
@@ -471,16 +489,25 @@ async function syncSingleAbsenceToUpcomingEvents(
 
     await db.query(
       `INSERT INTO mod_attendance_responses (
-         event_id, team_id, user_uuid, status, comment, source, absence_id, manual_override, updated_by, updated_at
-       ) VALUES ($1, $2, $3, 'ABSENT', $4, 'LONG_TERM_ABSENCE', $5, FALSE, $3, NOW())
+         event_id, entity_uri, team_id, space_id, user_uuid, status, comment, source, absence_id, manual_override, updated_by, updated_at
+       ) VALUES ($1, $2, $3, $3, $4, 'ABSENT', $5, 'LONG_TERM_ABSENCE', $6, FALSE, $4, NOW())
        ON CONFLICT (event_id, user_uuid) DO UPDATE SET
+         entity_uri = EXCLUDED.entity_uri,
+         space_id = EXCLUDED.space_id,
          status = 'ABSENT',
          comment = EXCLUDED.comment,
          source = 'LONG_TERM_ABSENCE',
          absence_id = EXCLUDED.absence_id,
          updated_at = NOW()
        WHERE mod_attendance_responses.manual_override = FALSE`,
-      [ev.id, teamId, absence.userUuid, absence.reasonText || absence.reasonType, absence.id]
+      [
+        ev.id,
+        ev.entityUri,
+        spaceId,
+        absence.userUuid,
+        absence.reasonText || absence.reasonType,
+        absence.id,
+      ]
     );
     appliedCount += 1;
   }
@@ -488,17 +515,169 @@ async function syncSingleAbsenceToUpcomingEvents(
   return appliedCount;
 }
 
+/**
+ * Synchronisiert (lazy & idempotent) einen Calendar-Termin-Snapshot in `mod_attendance_event_links`.
+ * Bereits hinterlegte Zielgruppen- oder Fristregeln bleiben bei Updates unangetastet.
+ */
+async function upsertEventLinkFromSnapshot(params: {
+  db: PluginDbScope;
+  spaceId: string;
+  snapshot: CalendarEventSnapshot;
+  roster: RosterMember[];
+  activeSeason: string;
+  isReadOnly: boolean;
+}): Promise<AttendanceEvent> {
+  const eventId = extractEventIdFromUri(params.snapshot.eventId || params.snapshot.entityUri);
+  const entityUri = buildCalendarEventUri(eventId);
+  const existingRes = await params.db.query<Record<string, unknown>>(
+    `SELECT * FROM mod_attendance_event_links WHERE event_id = $1 AND space_id = $2`,
+    [eventId, params.spaceId]
+  );
+
+  const title = (params.snapshot.title || '').trim() || 'Termin';
+  const description = (params.snapshot.description || '').trim();
+  const category = normalizeEventCategory(params.snapshot.category);
+  const location = (params.snapshot.location || '').trim();
+  const startsAt = params.snapshot.startsAt || new Date().toISOString();
+  const endsAt = params.snapshot.endsAt || startsAt;
+  const eventStatus = normalizeCalendarStatus(params.snapshot.status);
+
+  if (existingRes.rows.length > 0) {
+    const current = mapEventLinkRow(existingRes.rows[0]);
+    const refreshedInvited = resolveInvitedUserUuids(params.roster, current);
+    const updated: AttendanceEvent = {
+      ...current,
+      title,
+      description,
+      category,
+      location,
+      startsAt,
+      endsAt,
+      eventStatus,
+      invitedUserUuids: refreshedInvited.length > 0 ? refreshedInvited : current.invitedUserUuids,
+      syncedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (!params.isReadOnly) {
+      await params.db.query(
+        `UPDATE mod_attendance_event_links
+         SET title = $1,
+             description = $2,
+             category = $3,
+             location = $4,
+             starts_at = $5,
+             ends_at = $6,
+             event_status = $7,
+             invited_user_uuids_json = $8::jsonb,
+             synced_at = NOW(),
+             updated_at = NOW()
+         WHERE event_id = $9 AND space_id = $10`,
+        [
+          updated.title,
+          updated.description,
+          updated.category,
+          updated.location,
+          updated.startsAt,
+          updated.endsAt,
+          updated.eventStatus,
+          JSON.stringify(updated.invitedUserUuids),
+          eventId,
+          params.spaceId,
+        ]
+      );
+      await applyAbsencesForEvent(params.db, params.spaceId, updated);
+    }
+    return updated;
+  }
+
+  const invitedUserUuids = resolveInvitedUserUuids(params.roster, {
+    targetAll: true,
+    targetGroups: [],
+    targetPositions: [],
+    targetRoles: [],
+    targetUserUuids: [],
+  });
+
+  const created: AttendanceEvent = {
+    id: eventId,
+    entityUri,
+    spaceId: params.spaceId,
+    season: params.activeSeason,
+    title,
+    description,
+    category,
+    location,
+    startsAt,
+    endsAt,
+    eventStatus,
+    cutoffMinutesOverride: null,
+    targetAll: true,
+    targetGroups: [],
+    targetPositions: [],
+    targetRoles: [],
+    targetUserUuids: [],
+    invitedUserUuids,
+    syncedAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (!params.isReadOnly) {
+    await params.db.query(
+      `INSERT INTO mod_attendance_event_links (
+         event_id, entity_uri, space_id, season, title, description, category, location,
+         starts_at, ends_at, event_status, cutoff_minutes_override,
+         target_all, target_groups_json, target_positions_json, target_roles_json,
+         target_user_uuids_json, invited_user_uuids_json, synced_at, updated_at
+       ) VALUES (
+         $1, $2, $3, $4, $5, $6, $7, $8,
+         $9, $10, $11, NULL,
+         TRUE, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb,
+         '[]'::jsonb, $12::jsonb, NOW(), NOW()
+       )
+       ON CONFLICT (event_id) DO UPDATE SET
+         title = EXCLUDED.title,
+         description = EXCLUDED.description,
+         category = EXCLUDED.category,
+         location = EXCLUDED.location,
+         starts_at = EXCLUDED.starts_at,
+         ends_at = EXCLUDED.ends_at,
+         event_status = EXCLUDED.event_status,
+         synced_at = NOW(),
+         updated_at = NOW()`,
+      [
+        created.id,
+        created.entityUri,
+        created.spaceId,
+        created.season,
+        created.title,
+        created.description,
+        created.category,
+        created.location,
+        created.startsAt,
+        created.endsAt,
+        created.eventStatus,
+        JSON.stringify(created.invitedUserUuids),
+      ]
+    );
+    await applyAbsencesForEvent(params.db, params.spaceId, created);
+  }
+
+  return created;
+}
+
 function buildEventSummary(params: {
   event: AttendanceEvent;
   userUuid: string;
-  teamRolle: TeamRolle;
+  spaceRole: SpaceRolle;
   isReadOnly: boolean;
-  settings: TeamAttendanceSettings;
+  settings: SpaceAttendanceSettings;
   responses: AttendanceResponse[];
-  attachmentCount: number;
   now?: Date;
 }): EventSummaryView {
-  const isInvited = params.event.invitedUserUuids.includes(params.userUuid);
+  const isInvited =
+    params.event.invitedUserUuids.includes(params.userUuid) ||
+    (params.event.targetAll && params.event.invitedUserUuids.length === 0 && !isGuestRole(params.spaceRole));
   const effectiveCutoffMinutes = getEffectiveCutoffMinutes(
     params.event.cutoffMinutesOverride,
     params.settings.defaultCutoffMinutes
@@ -506,9 +685,9 @@ function buildEventSummary(params: {
   const cutoffEval = canEditRsvp({
     startsAtIso: params.event.startsAt,
     cutoffMinutes: effectiveCutoffMinutes,
-    teamRolle: params.teamRolle,
+    spaceRole: params.spaceRole,
     isInvited,
-    isReadOnly: params.isReadOnly,
+    isReadOnly: params.isReadOnly || params.event.eventStatus === 'CANCELLED',
     now: params.now,
   });
 
@@ -523,7 +702,7 @@ function buildEventSummary(params: {
     if (r.userUuid === params.userUuid) {
       myResponse = r;
     }
-    if (!invitedSet.has(r.userUuid)) continue;
+    if (invitedSet.size > 0 && !invitedSet.has(r.userUuid)) continue;
     if (r.status === 'PRESENT') present += 1;
     else if (r.status === 'INACTIVE') inactive += 1;
     else if (r.status === 'UNCERTAIN') uncertain += 1;
@@ -550,61 +729,115 @@ function buildEventSummary(params: {
       absent,
       unanswered,
     },
-    attachmentCount: params.attachmentCount,
   };
 }
 
-async function safeSendNotification(
-  ctx: PluginBackendKontext,
-  payload: NotificationPayload
-): Promise<void> {
-  if (!ctx.notifications || !ctx.hasPermission('notifications:send')) {
-    return;
+async function buildEventDetailPayload(params: {
+  db: PluginDbScope;
+  spaceId: string;
+  event: AttendanceEvent;
+  userUuid: string;
+  spaceRole: SpaceRolle;
+  isReadOnly: boolean;
+  settings: SpaceAttendanceSettings;
+  roster: RosterMember[];
+}): Promise<EventDetailView> {
+  const [respRes, checkinRes] = await Promise.all([
+    params.db.query<Record<string, unknown>>(
+      `SELECT * FROM mod_attendance_responses WHERE event_id = $1 AND (space_id = $2 OR team_id = $2)`,
+      [params.event.id, params.spaceId]
+    ),
+    params.db.query<Record<string, unknown>>(
+      `SELECT * FROM mod_attendance_checkins WHERE event_id = $1 AND (space_id = $2 OR team_id = $2)`,
+      [params.event.id, params.spaceId]
+    ),
+  ]);
+
+  const responses = respRes.rows.map(mapResponseRow);
+  const checkins = checkinRes.rows.map(mapCheckInRow);
+  const responseMap = new Map(responses.map((r) => [r.userUuid, r]));
+  const checkinMap = new Map(checkins.map((c) => [c.userUuid, c]));
+  const rosterMap = new Map(params.roster.map((m) => [m.userUuid, m]));
+
+  const summary = buildEventSummary({
+    event: params.event,
+    userUuid: params.userUuid,
+    spaceRole: params.spaceRole,
+    isReadOnly: params.isReadOnly,
+    settings: params.settings,
+    responses,
+  });
+
+  const responsesHiddenForRole =
+    !isStaffRole(params.spaceRole) && params.settings.responseVisibility === 'STAFF_ONLY';
+
+  const participants: EventParticipantView[] = [];
+  for (const invitedUuid of params.event.invitedUserUuids) {
+    const member = rosterMap.get(invitedUuid) ?? {
+      userUuid: invitedUuid,
+      vollerName: invitedUuid,
+      benutzername: invitedUuid,
+      rolle: 'MEMBER' as SpaceRolle,
+      tags: [],
+      position: '',
+      trikotNummer: '',
+      status: 'ACTIVE' as const,
+    };
+    const rawResp = responseMap.get(invitedUuid) ?? null;
+    const visibleResp = responsesHiddenForRole && invitedUuid !== params.userUuid ? null : rawResp;
+    participants.push({
+      member,
+      response: visibleResp,
+      checkin: isStaffRole(params.spaceRole) ? (checkinMap.get(invitedUuid) ?? null) : null,
+    });
   }
-  try {
-    await ctx.notifications.send(payload);
-  } catch {
-    // Benachrichtigungsfehler blockieren keine fachlichen Kern-Operationen
-  }
+
+  participants.sort((a, b) => a.member.vollerName.localeCompare(b.member.vollerName, 'de'));
+
+  return {
+    event: summary,
+    participants,
+    responsesHiddenForRole,
+    liveCheckinEnabled: params.settings.liveCheckinEnabled,
+  };
 }
 
 /**
  * Vorbereiteter Hook für den Core-Cron / Scheduler.
- * Kann sowohl über `POST /reminders/dispatch` als auch direkt vom Core aufgerufen werden.
  */
 export async function dispatchDueReminders(
   ctx: PluginBackendKontext,
   now: Date = new Date(),
-  teamIdOverride?: string
+  spaceIdOverride?: string
 ): Promise<{ batchesSent: number; recipientsNotified: number }> {
-  const teamId = teamIdOverride ?? ctx.team?.id;
-  if (!teamId || ctx.isReadOnly || ctx.team?.status === 'ARCHIVED') {
+  const spaceId = spaceIdOverride ?? ctx.space?.id;
+  if (!spaceId || ctx.isReadOnly || ctx.space?.status !== 'ACTIVE') {
     return { batchesSent: 0, recipientsNotified: 0 };
   }
-  const settings = await getTeamSettings(ctx.db, teamId);
+  const settings = await getSpaceSettings(ctx.db, spaceId);
 
   const [eventsRes, responsesRes, logRes, userSettingsRes] = await Promise.all([
     ctx.db.query<Record<string, unknown>>(
-      `SELECT * FROM mod_attendance_events WHERE team_id = $1 AND starts_at > $2`,
-      [teamId, now.toISOString()]
+      `SELECT * FROM mod_attendance_event_links WHERE space_id = $1 AND starts_at > $2 AND event_status <> 'CANCELLED'`,
+      [spaceId, now.toISOString()]
     ),
     ctx.db.query<Record<string, unknown>>(
-      `SELECT * FROM mod_attendance_responses WHERE team_id = $1`,
-      [teamId]
+      `SELECT * FROM mod_attendance_responses WHERE space_id = $1 OR team_id = $1`,
+      [spaceId]
     ),
     ctx.db.query<Record<string, unknown>>(
       `SELECT l.* FROM mod_attendance_reminder_log l
-       JOIN mod_attendance_events e ON e.id = l.event_id
-       WHERE e.team_id = $1`,
-      [teamId]
+       JOIN mod_attendance_event_links e ON e.event_id = l.event_id
+       WHERE e.space_id = $1`,
+      [spaceId]
     ),
     ctx.db.query<Record<string, unknown>>(
-      `SELECT * FROM mod_attendance_user_settings WHERE team_id = $1`,
-      [teamId]
+      `SELECT * FROM mod_attendance_user_settings WHERE space_id = $1 OR team_id = $1`,
+      [spaceId]
     ),
   ]);
 
-  const events = eventsRes.rows.map(mapEventRow);
+  const events = eventsRes.rows.map(mapEventLinkRow);
   const responses = responsesRes.rows.map(mapResponseRow);
   const reminderLog: ReminderLogEntry[] = logRes.rows.map((r) => ({
     eventId: String(r.event_id),
@@ -615,7 +848,7 @@ export async function dispatchDueReminders(
 
   const userSettingsMap = new Map<string, UserAttendanceSettings>();
   for (const row of userSettingsRes.rows) {
-    const mapped = mapUserSettings(teamId, String(row.user_uuid), row);
+    const mapped = mapUserSettings(spaceId, String(row.user_uuid), row);
     userSettingsMap.set(mapped.userUuid, mapped);
   }
 
@@ -623,7 +856,7 @@ export async function dispatchDueReminders(
     events,
     responses,
     reminderLog,
-    teamSettings: settings,
+    spaceSettings: settings,
     userSettingsMap,
     now,
   });
@@ -636,11 +869,13 @@ export async function dispatchDueReminders(
       eventType: 'attendance.reminder_due',
       title: `Rückmeldung offen: ${batch.event.title}`,
       message: `Bitte trage deine Anwesenheit vor Ablauf der Frist ein.`,
-      linkPath: `/modules/attendance/overview?event=${encodeURIComponent(batch.event.id)}`,
+      linkPath: `/spaces/${encodeURIComponent(spaceId)}/modules/calendar/event/${encodeURIComponent(batch.event.id)}`,
       priority: 'warning',
       recipientUserUuids: batch.recipientUserUuids,
       metadata: {
         eventId: batch.event.id,
+        entityUri: batch.event.entityUri,
+        spaceId,
         startsAt: batch.event.startsAt,
         deadlineAt: batch.deadlineAt,
       },
@@ -662,18 +897,114 @@ export async function dispatchDueReminders(
   return { batchesSent, recipientsNotified };
 }
 
+function parseSnapshotFromBody(raw: unknown, fallbackSpaceId: string): CalendarEventSnapshot | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const rawId = String(obj.eventId ?? obj.id ?? '').trim();
+  const rawUri = String(obj.entityUri ?? '').trim();
+  const eventId = rawId || (rawUri ? extractEventIdFromUri(rawUri) : '');
+  if (!eventId) return null;
+  return {
+    eventId,
+    entityUri: buildCalendarEventUri(eventId),
+    spaceId: String(obj.spaceId ?? fallbackSpaceId).trim() || fallbackSpaceId,
+    title: String(obj.title ?? '').trim() || 'Termin',
+    description: typeof obj.description === 'string' ? obj.description : '',
+    category: typeof obj.category === 'string' ? obj.category : 'TRAINING',
+    location: typeof obj.location === 'string' ? obj.location : '',
+    startsAt: typeof obj.startsAt === 'string' && obj.startsAt ? obj.startsAt : new Date().toISOString(),
+    endsAt: typeof obj.endsAt === 'string' && obj.endsAt ? obj.endsAt : new Date().toISOString(),
+    status: normalizeCalendarStatus(obj.status),
+  };
+}
+
 export const backendPlugin: SidelineBackendPlugin = {
   manifest: manifest as SidelineBackendPlugin['manifest'],
   migrations: [
-    {
-      name: '001_init.sql',
-      sql: initSql,
-    },
-    {
-      name: '002_sdk_v2.sql',
-      sql: sdkV2Sql,
-    },
+    { name: '001_init.sql', sql: initSql },
+    { name: '002_sdk_v2.sql', sql: sdkV2Sql },
+    { name: '003_sdk_v3_unified_spaces.sql', sql: sdkV3Sql },
   ],
+
+  /**
+   * Globale Core-Suche (`⌘K`, max. 10 Treffer, mandantensicher über `space` / `memberSpaces`).
+   */
+  async searchEntities(query, ctx): Promise<readonly PluginSearchResultItem[]> {
+    const trimmed = query.trim();
+    if (trimmed.length < 2) return [];
+
+    const allowedSpaceIds = ctx.space?.id
+      ? [ctx.space.id]
+      : ctx.memberSpaces.map((s) => s.spaceId).filter(Boolean);
+
+    if (allowedSpaceIds.length === 0) return [];
+
+    const likePattern = `%${trimmed.toLowerCase()}%`;
+    const spaceNameMap = new Map(ctx.memberSpaces.map((s) => [s.spaceId, s.name]));
+    if (ctx.space) {
+      spaceNameMap.set(ctx.space.id, ctx.space.name);
+    }
+
+    const [eventRes, absenceRes] = await Promise.all([
+      ctx.db.query<Record<string, unknown>>(
+        `SELECT event_id, entity_uri, space_id, title, location, category, starts_at
+         FROM mod_attendance_event_links
+         WHERE space_id = ANY($1)
+           AND (
+             LOWER(title) LIKE $2
+             OR LOWER(location) LIKE $2
+             OR LOWER(category) LIKE $2
+           )
+         ORDER BY starts_at DESC
+         LIMIT 7`,
+        [allowedSpaceIds, likePattern]
+      ),
+      ctx.db.query<Record<string, unknown>>(
+        `SELECT id, space_id, reason_type, reason_text, starts_on, ends_on
+         FROM mod_attendance_absences
+         WHERE space_id = ANY($1)
+           AND user_uuid = $2
+           AND (LOWER(reason_text) LIKE $3 OR LOWER(reason_type) LIKE $3)
+         ORDER BY starts_on DESC
+         LIMIT 3`,
+        [allowedSpaceIds, ctx.user.uuid, likePattern]
+      ),
+    ]);
+
+    const items: PluginSearchResultItem[] = [];
+
+    for (const row of eventRes.rows) {
+      const eventId = String(row.event_id);
+      const spaceId = String(row.space_id);
+      const spaceLabel = spaceNameMap.get(spaceId);
+      const dateStr = toIsoString(row.starts_at).slice(0, 10);
+      const loc = String(row.location ?? '').trim();
+      items.push({
+        id: eventId,
+        entityType: 'event',
+        title: String(row.title),
+        subtitle: [dateStr, loc, spaceLabel].filter(Boolean).join(' · '),
+        uri: String(row.entity_uri || buildCalendarEventUri(eventId)),
+        spaceId,
+        badge: 'Anwesenheit',
+      });
+    }
+
+    for (const row of absenceRes.rows) {
+      const spaceId = String(row.space_id);
+      items.push({
+        id: String(row.id),
+        entityType: 'absence',
+        title: String(row.reason_text || row.reason_type || 'Abwesenheit'),
+        subtitle: `${String(row.starts_on)} – ${String(row.ends_on)}`,
+        uri: `/spaces/${encodeURIComponent(spaceId)}/modules/attendance/absences`,
+        spaceId,
+        badge: 'Abwesenheit',
+      });
+    }
+
+    return items.slice(0, 10);
+  },
 
   async handleRequest(req, ctx) {
     const method = req.method.toUpperCase();
@@ -691,40 +1022,56 @@ export const backendPlugin: SidelineBackendPlugin = {
     } else if (req.body && typeof req.body === 'object') {
       body = req.body as Record<string, unknown>;
     }
+
     const userUuid = ctx.user.uuid;
-
-    const queryTeamId =
-      typeof req.query.teamId === 'string' && req.query.teamId.trim()
-        ? req.query.teamId.trim()
+    const querySpaceId =
+      typeof req.query.spaceId === 'string' && req.query.spaceId.trim()
+        ? req.query.spaceId.trim()
         : null;
-    const bodyTeamId =
-      typeof body.teamId === 'string' && body.teamId.trim() ? body.teamId.trim() : null;
+    const bodySpaceId =
+      typeof body.spaceId === 'string' && body.spaceId.trim() ? body.spaceId.trim() : null;
+    const resolvedSpaceId = ctx.space?.id ?? querySpaceId ?? bodySpaceId;
 
-    const resolvedTeamId = ctx.team?.id ?? queryTeamId ?? bodyTeamId;
-    const role: TeamRolle =
-      ctx.effektiveTeamRolle ??
-      (ctx.clubRolle === 'CLUB_ADMIN' || ctx.user.istSysadmin ? 'TEAM_ADMIN' : 'MEMBER');
-    const isReadOnly = Boolean(ctx.isReadOnly || ctx.team?.status === 'ARCHIVED');
+    const role: SpaceRolle =
+      ctx.effectiveRole ?? (ctx.user.istSysadmin ? 'SPACE_ADMIN' : 'MEMBER');
+    const isReadOnly = Boolean(
+      ctx.isReadOnly ||
+        ctx.space?.status === 'ARCHIVED' ||
+        ctx.space?.status === 'LOCKED' ||
+        isGuestRole(role)
+    );
 
-    // Account-/Settings-Routen funktionieren auch über scope='system' oder scope='club'
+    // -----------------------------------------------------------------------
+    // A. DSGVO-Metrik-Trigger für pdfme-Exporte (auch auf Read-Only-Spaces erlaubt)
+    // -----------------------------------------------------------------------
+    if (method === 'POST' && path === '/metrics/pdfme-export') {
+      await safeEmitMetric(ctx, 'attendance.pdfme_exported');
+      return { status: 200, body: { ok: true } };
+    }
+
+    // -----------------------------------------------------------------------
+    // B. Account- & Space-Einstellungen (funktionieren in user / space / system)
+    // -----------------------------------------------------------------------
     if (method === 'GET' && path === '/settings') {
-      const targetTeamId = resolvedTeamId ?? '__account__';
+      const targetSpaceId = resolvedSpaceId ?? '__account__';
       const [settings, userPrefRes, groups, seasonsInfo] = await Promise.all([
-        getTeamSettings(ctx.db, targetTeamId),
+        getSpaceSettings(ctx.db, targetSpaceId),
         ctx.db.query<Record<string, unknown>>(
-          `SELECT * FROM mod_attendance_user_settings WHERE team_id = $1 AND user_uuid = $2`,
-          [targetTeamId, userUuid]
+          `SELECT * FROM mod_attendance_user_settings
+           WHERE (space_id = $1 OR team_id = $1) AND user_uuid = $2
+           LIMIT 1`,
+          [targetSpaceId, userUuid]
         ),
-        resolvedTeamId ? getGroups(ctx.db, resolvedTeamId) : Promise.resolve([]),
-        resolvedTeamId
-          ? ensureTeamSeasons(ctx.db, resolvedTeamId, isReadOnly)
+        resolvedSpaceId ? getGroups(ctx.db, resolvedSpaceId) : Promise.resolve([]),
+        resolvedSpaceId
+          ? ensureSpaceSeasons(ctx.db, resolvedSpaceId, isReadOnly)
           : Promise.resolve({ seasons: [], activeSeason: String(new Date().getFullYear()) }),
       ]);
       return {
         status: 200,
         body: {
           settings,
-          userSettings: mapUserSettings(targetTeamId, userUuid, userPrefRes.rows[0]),
+          userSettings: mapUserSettings(targetSpaceId, userUuid, userPrefRes.rows[0]),
           groups,
           seasons: seasonsInfo.seasons,
           activeSeason: seasonsInfo.activeSeason,
@@ -733,34 +1080,29 @@ export const backendPlugin: SidelineBackendPlugin = {
     }
 
     if (method === 'PUT' && path === '/settings/user') {
-      const targetTeamId = resolvedTeamId ?? '__account__';
-      if (isReadOnly && ctx.team?.id === targetTeamId) {
-        return {
-          status: 409,
-          body: {
-            fehler: 'Dieses Team ist archiviert und schreibgeschützt.',
-            code: 'TEAM_ARCHIVED_READ_ONLY',
-          },
-        };
+      const targetSpaceId = resolvedSpaceId ?? '__account__';
+      if (isReadOnly && ctx.space?.id === targetSpaceId) {
+        return buildReadOnlyErrorResponse(ctx);
       }
       const notifyOnInvite = body.notifyOnInvite !== false;
       const notifyBeforeCutoff = body.notifyBeforeCutoff !== false;
 
       await ctx.db.query(
-        `INSERT INTO mod_attendance_user_settings (team_id, user_uuid, notify_on_invite, notify_before_cutoff, updated_at)
-         VALUES ($1, $2, $3, $4, NOW())
+        `INSERT INTO mod_attendance_user_settings (team_id, space_id, user_uuid, notify_on_invite, notify_before_cutoff, updated_at)
+         VALUES ($1, $1, $2, $3, $4, NOW())
          ON CONFLICT (team_id, user_uuid) DO UPDATE SET
+           space_id = EXCLUDED.space_id,
            notify_on_invite = EXCLUDED.notify_on_invite,
            notify_before_cutoff = EXCLUDED.notify_before_cutoff,
            updated_at = NOW()`,
-        [targetTeamId, userUuid, notifyOnInvite, notifyBeforeCutoff]
+        [targetSpaceId, userUuid, notifyOnInvite, notifyBeforeCutoff]
       );
 
       return {
         status: 200,
         body: {
           userSettings: {
-            teamId: targetTeamId,
+            spaceId: targetSpaceId,
             userUuid,
             notifyOnInvite,
             notifyBeforeCutoff,
@@ -770,78 +1112,232 @@ export const backendPlugin: SidelineBackendPlugin = {
       };
     }
 
-    if (!resolvedTeamId) {
-      return { status: 400, body: { fehler: 'Für diese Aktion wird ein aktiver Team-Kontext benötigt.' } };
-    }
-    const teamId = resolvedTeamId;
+    // -----------------------------------------------------------------------
+    // C. Persönlicher Bereich (`user`-Scope / `/me/*` Aggregation über memberSpaces)
+    // -----------------------------------------------------------------------
+    if (method === 'GET' && (path === '/me/overview' || (req.scope === 'user' && path === '/overview'))) {
+      const spaces = ctx.memberSpaces ?? [];
+      const spaceIds = spaces.map((s) => s.spaceId).filter(Boolean);
+      if (spaceIds.length === 0) {
+        return { status: 200, body: { events: [], absences: [], spaces: [] } };
+      }
 
-    // Presigned Download bleibt auch für archivierte Teams explizit erlaubt!
-    const attachmentDownloadMatch = /^\/events\/([^/]+)\/attachments\/([^/]+)\/download-url$/.exec(path);
-    if (method === 'POST' && attachmentDownloadMatch) {
-      const eventId = decodeURIComponent(attachmentDownloadMatch[1]);
-      const attId = decodeURIComponent(attachmentDownloadMatch[2]);
+      const spaceMetaMap = new Map(spaces.map((s) => [s.spaceId, s]));
+      const now = new Date();
+      const windowStartIso = new Date(now.getTime() - 6 * 3_600_000).toISOString();
 
-      const [settings, evRes, attRes] = await Promise.all([
-        getTeamSettings(ctx.db, teamId),
+      const [linksRes, responsesRes, settingsRes, absencesRes] = await Promise.all([
         ctx.db.query<Record<string, unknown>>(
-          `SELECT * FROM mod_attendance_events WHERE id = $1 AND team_id = $2`,
-          [eventId, teamId]
+          `SELECT * FROM mod_attendance_event_links
+           WHERE space_id = ANY($1) AND ends_at >= $2
+           ORDER BY starts_at ASC`,
+          [spaceIds, windowStartIso]
         ),
         ctx.db.query<Record<string, unknown>>(
-          `SELECT * FROM mod_attendance_event_attachments WHERE id = $1 AND event_id = $2 AND team_id = $3`,
-          [attId, eventId, teamId]
+          `SELECT * FROM mod_attendance_responses WHERE space_id = ANY($1) OR team_id = ANY($1)`,
+          [spaceIds]
+        ),
+        ctx.db.query<Record<string, unknown>>(
+          `SELECT * FROM mod_attendance_team_settings WHERE space_id = ANY($1) OR team_id = ANY($1)`,
+          [spaceIds]
+        ),
+        ctx.db.query<Record<string, unknown>>(
+          `SELECT * FROM mod_attendance_absences
+           WHERE (space_id = ANY($1) OR team_id = ANY($1)) AND user_uuid = $2
+           ORDER BY starts_on DESC`,
+          [spaceIds, userUuid]
         ),
       ]);
 
-      if (evRes.rows.length === 0) {
-        return { status: 404, body: { fehler: 'Termin nicht gefunden.' } };
-      }
-      const ev = mapEventRow(evRes.rows[0]);
-      const isInvited = ev.invitedUserUuids.includes(userUuid);
-      if (!isStaffRole(role) && !isInvited && settings.nonInvitedVisibility === 'HIDDEN') {
-        return { status: 403, body: { fehler: 'Kein Zugriff auf diesen Termin.' } };
-      }
-      if (attRes.rows.length === 0) {
-        return { status: 404, body: { fehler: 'Anhang nicht gefunden.' } };
+      const settingsBySpace = new Map<string, SpaceAttendanceSettings>();
+      for (const row of settingsRes.rows) {
+        const sid = String(row.space_id ?? row.team_id);
+        settingsBySpace.set(sid, mapSpaceSettings(sid, row));
       }
 
-      const att = mapAttachmentRow(attRes.rows[0]);
-      if (att.kind === 'STORAGE_FILE' && att.storageKey) {
-        if (!ctx.storage || !ctx.hasPermission('storage:team-rw')) {
-          return {
-            status: 503,
-            body: { fehler: 'Team-Storage ist für dieses Plugin aktuell nicht verfügbar.' },
-          };
+      const responsesByEvent = new Map<string, AttendanceResponse[]>();
+      for (const row of responsesRes.rows) {
+        const r = mapResponseRow(row);
+        const list = responsesByEvent.get(r.eventId) ?? [];
+        list.push(r);
+        responsesByEvent.set(r.eventId, list);
+      }
+
+      const items: PersonalEventAttendanceItem[] = [];
+      for (const row of linksRes.rows) {
+        const ev = mapEventLinkRow(row);
+        const spaceMeta = spaceMetaMap.get(ev.spaceId);
+        if (!spaceMeta) continue;
+
+        const settings = settingsBySpace.get(ev.spaceId) ?? mapSpaceSettings(ev.spaceId);
+        const spaceReadOnly =
+          spaceMeta.status !== 'ACTIVE' || isGuestRole(spaceMeta.effectiveRole);
+        const isInvited =
+          ev.invitedUserUuids.includes(userUuid) ||
+          (ev.targetAll && ev.invitedUserUuids.length === 0 && !isGuestRole(spaceMeta.effectiveRole));
+
+        if (!isStaffRole(spaceMeta.effectiveRole) && !isInvited && settings.nonInvitedVisibility === 'HIDDEN') {
+          continue;
         }
-        try {
-          const signed = await ctx.storage.getSignedDownloadUrl({ objectPath: att.storageKey });
-          return { status: 200, body: { url: signed.url, expiresIn: signed.expiresIn } };
-        } catch (err) {
-          const mapped = extractStorageError(err);
-          return { status: mapped.status, body: { fehler: mapped.message, code: mapped.code } };
-        }
+
+        const summary = buildEventSummary({
+          event: ev,
+          userUuid,
+          spaceRole: spaceMeta.effectiveRole,
+          isReadOnly: spaceReadOnly,
+          settings,
+          responses: responsesByEvent.get(ev.id) ?? [],
+          now,
+        });
+
+        items.push({
+          ...summary,
+          spaceName: spaceMeta.name,
+          spaceAccentColor: spaceMeta.accentColor,
+          spaceStatus: spaceMeta.status,
+          effectiveRole: spaceMeta.effectiveRole,
+        });
       }
 
-      if (att.url && isSafeHttpUrl(att.url)) {
-        return { status: 200, body: { url: att.url, expiresIn: 0 } };
-      }
-
-      return { status: 400, body: { fehler: 'Für diesen Anhang ist kein Download verfügbar.' } };
-    }
-
-    // Read-Only-Schutz für archivierte Teams auf allen schreibenden Routen
-    const isMutating = method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
-    if (isMutating && isReadOnly) {
       return {
-        status: 409,
+        status: 200,
         body: {
-          fehler: 'Dieses Team ist archiviert und schreibgeschützt.',
-          code: 'TEAM_ARCHIVED_READ_ONLY',
+          events: items,
+          absences: absencesRes.rows.map(mapAbsenceRow),
+          spaces,
         },
       };
     }
 
-    // 1. Roster-Synchronisation (optionaler Batch-Sync & Tests)
+    if (method === 'POST' && (path === '/me/sync-events' || (req.scope === 'user' && path === '/events/sync'))) {
+      const incoming = Array.isArray(body.events) ? body.events : [];
+      const memberSpaceMap = new Map((ctx.memberSpaces ?? []).map((s) => [s.spaceId, s]));
+      let synced = 0;
+
+      for (const rawItem of incoming) {
+        if (!rawItem || typeof rawItem !== 'object') continue;
+        const candidateSpaceId = String((rawItem as Record<string, unknown>).spaceId ?? '').trim();
+        const spaceMeta = memberSpaceMap.get(candidateSpaceId);
+        if (!spaceMeta || spaceMeta.status !== 'ACTIVE' || isGuestRole(spaceMeta.effectiveRole)) {
+          continue;
+        }
+        const snap = parseSnapshotFromBody(rawItem, candidateSpaceId);
+        if (!snap) continue;
+        await ensureCallerInRoster(ctx, candidateSpaceId, spaceMeta.effectiveRole, false);
+        const [roster, seasonsInfo] = await Promise.all([
+          getRoster(ctx.db, candidateSpaceId),
+          ensureSpaceSeasons(ctx.db, candidateSpaceId, false),
+        ]);
+        await upsertEventLinkFromSnapshot({
+          db: ctx.db,
+          spaceId: candidateSpaceId,
+          snapshot: snap,
+          roster,
+          activeSeason: seasonsInfo.activeSeason,
+          isReadOnly: false,
+        });
+        synced += 1;
+      }
+
+      return { status: 200, body: { synced } };
+    }
+
+    // -----------------------------------------------------------------------
+    // D. Ab hier: Space-Kontext erforderlich
+    // -----------------------------------------------------------------------
+    if (!resolvedSpaceId) {
+      return {
+        status: 400,
+        body: { fehler: 'Für diese Aktion wird ein aktiver Space-Kontext benötigt.' },
+      };
+    }
+    const spaceId = resolvedSpaceId;
+
+    // Batch-Abruf für Kalender-Karten-Badges (`calendar.event.card.badges`) — lesend, auch bei Read-Only erlaubt!
+    if (method === 'POST' && path === '/entities/summary') {
+      const rawIds = Array.isArray(body.eventIds) ? body.eventIds : [];
+      const rawUris = Array.isArray(body.entityUris) ? body.entityUris : [];
+      const eventIds = Array.from(
+        new Set([
+          ...rawIds.map((v) => String(v ?? '').trim()).filter(Boolean),
+          ...rawUris.map((u) => extractEventIdFromUri(String(u ?? ''))).filter(Boolean),
+        ])
+      ).slice(0, 120);
+
+      if (eventIds.length === 0) {
+        return { status: 200, body: { summaries: [] } };
+      }
+
+      const [linksRes, responsesRes] = await Promise.all([
+        ctx.db.query<Record<string, unknown>>(
+          `SELECT * FROM mod_attendance_event_links
+           WHERE space_id = $1 AND event_id = ANY($2)`,
+          [spaceId, eventIds]
+        ),
+        ctx.db.query<Record<string, unknown>>(
+          `SELECT * FROM mod_attendance_responses
+           WHERE (space_id = $1 OR team_id = $1) AND event_id = ANY($2)`,
+          [spaceId, eventIds]
+        ),
+      ]);
+
+      const linkMap = new Map(linksRes.rows.map((r) => {
+        const ev = mapEventLinkRow(r);
+        return [ev.id, ev] as const;
+      }));
+      const responsesByEvent = new Map<string, AttendanceResponse[]>();
+      for (const row of responsesRes.rows) {
+        const r = mapResponseRow(row);
+        const list = responsesByEvent.get(r.eventId) ?? [];
+        list.push(r);
+        responsesByEvent.set(r.eventId, list);
+      }
+
+      const summaries: EntityBadgeSummary[] = eventIds.map((eventId) => {
+        const ev = linkMap.get(eventId);
+        const responses = responsesByEvent.get(eventId) ?? [];
+        let present = 0;
+        let inactive = 0;
+        let uncertain = 0;
+        let absent = 0;
+        let myStatus: AttendanceStatus | null = null;
+        const invitedSet = ev ? new Set(ev.invitedUserUuids) : null;
+
+        for (const r of responses) {
+          if (r.userUuid === userUuid) myStatus = r.status;
+          if (invitedSet && invitedSet.size > 0 && !invitedSet.has(r.userUuid)) continue;
+          if (r.status === 'PRESENT') present += 1;
+          else if (r.status === 'INACTIVE') inactive += 1;
+          else if (r.status === 'UNCERTAIN') uncertain += 1;
+          else if (r.status === 'ABSENT') absent += 1;
+        }
+
+        const invited = ev ? ev.invitedUserUuids.length : responses.length;
+        const unanswered = Math.max(0, invited - (present + inactive + uncertain + absent));
+
+        return {
+          eventId,
+          entityUri: buildCalendarEventUri(eventId),
+          myStatus,
+          isInvited: ev
+            ? ev.invitedUserUuids.includes(userUuid) || (ev.targetAll && ev.invitedUserUuids.length === 0)
+            : true,
+          counts: { invited, present, inactive, uncertain, absent, unanswered },
+        };
+      });
+
+      return { status: 200, body: { summaries } };
+    }
+
+    // Read-Only-Schutz auf allen verbleibenden mutierenden Space-Routen (`409 SPACE_ARCHIVED`, `423 SPACE_LOCKED`, `403 GUEST`)
+    const isMutating =
+      method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE';
+    const isEntityEnsure = method === 'POST' && /^\/entities\/[^/]+\/ensure$/.test(path);
+    if (isMutating && isReadOnly && !isEntityEnsure) {
+      return buildReadOnlyErrorResponse(ctx);
+    }
+
+    // 1. Roster-Synchronisation
     if (method === 'POST' && path === '/roster-sync') {
       const incoming = Array.isArray(body.members) ? body.members : [];
       const syncedMembers: RosterMember[] = [];
@@ -852,19 +1348,21 @@ export const backendPlugin: SidelineBackendPlugin = {
         const uuid = String(m.userUuid ?? '').trim();
         if (!uuid) continue;
 
-        const rawGroups = Array.isArray(m.groups)
-          ? m.groups
-          : Array.isArray(m.units)
-            ? m.units
-            : [];
-        const groups = rawGroups.map((g) => String(g ?? '').trim()).filter(Boolean);
+        const rawTags = Array.isArray(m.tags)
+          ? m.tags
+          : Array.isArray(m.groups)
+            ? m.groups
+            : Array.isArray(m.units)
+              ? m.units
+              : [];
+        const tags = rawTags.map((g) => String(g ?? '').trim()).filter(Boolean);
 
         const member: RosterMember = {
           userUuid: uuid,
           vollerName: String(m.vollerName ?? '').trim() || uuid,
           benutzername: String(m.benutzername ?? '').trim(),
           rolle: normalizeLegacyRole(m.rolle),
-          groups,
+          tags,
           position: String(m.position ?? '').trim(),
           trikotNummer: String(m.trikotNummer ?? '').trim(),
           status: normalizeLegacyStatus(m.status),
@@ -873,9 +1371,10 @@ export const backendPlugin: SidelineBackendPlugin = {
 
         await ctx.db.query(
           `INSERT INTO mod_attendance_roster_cache (
-             team_id, user_uuid, voller_name, benutzername, rolle, units_json, position, trikot_nummer, status, synced_at
-           ) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, NOW())
+             team_id, space_id, user_uuid, voller_name, benutzername, rolle, units_json, position, trikot_nummer, status, synced_at
+           ) VALUES ($1, $1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, NOW())
            ON CONFLICT (team_id, user_uuid) DO UPDATE SET
+             space_id = EXCLUDED.space_id,
              voller_name = EXCLUDED.voller_name,
              benutzername = EXCLUDED.benutzername,
              rolle = EXCLUDED.rolle,
@@ -885,12 +1384,12 @@ export const backendPlugin: SidelineBackendPlugin = {
              status = EXCLUDED.status,
              synced_at = NOW()`,
           [
-            teamId,
+            spaceId,
             member.userUuid,
             member.vollerName,
             member.benutzername,
             member.rolle,
-            JSON.stringify(member.groups),
+            JSON.stringify(member.tags),
             member.position,
             member.trikotNummer,
             member.status,
@@ -900,18 +1399,21 @@ export const backendPlugin: SidelineBackendPlugin = {
 
       if (syncedMembers.length > 0) {
         const upcomingRes = await ctx.db.query<Record<string, unknown>>(
-          `SELECT * FROM mod_attendance_events WHERE team_id = $1 AND starts_at >= $2`,
-          [teamId, new Date().toISOString()]
+          `SELECT * FROM mod_attendance_event_links WHERE space_id = $1 AND starts_at >= $2`,
+          [spaceId, new Date().toISOString()]
         );
         for (const row of upcomingRes.rows) {
-          const ev = mapEventRow(row);
+          const ev = mapEventLinkRow(row);
           const refreshedInvited = resolveInvitedUserUuids(syncedMembers, ev);
           if (JSON.stringify(refreshedInvited) !== JSON.stringify(ev.invitedUserUuids)) {
             await ctx.db.query(
-              `UPDATE mod_attendance_events SET invited_user_uuids_json = $1::jsonb, updated_at = NOW() WHERE id = $2`,
+              `UPDATE mod_attendance_event_links SET invited_user_uuids_json = $1::jsonb, updated_at = NOW() WHERE event_id = $2`,
               [JSON.stringify(refreshedInvited), ev.id]
             );
-            await applyAbsencesForEvent(ctx.db, teamId, { ...ev, invitedUserUuids: refreshedInvited });
+            await applyAbsencesForEvent(ctx.db, spaceId, {
+              ...ev,
+              invitedUserUuids: refreshedInvited,
+            });
           }
         }
       }
@@ -919,169 +1421,92 @@ export const backendPlugin: SidelineBackendPlugin = {
       return { status: 200, body: { synced: syncedMembers.length } };
     }
 
-    // 1b. Plugin-verwaltete Gruppen (sportart-agnostisch)
-    if (method === 'GET' && path === '/groups') {
-      const groups = await getGroups(ctx.db, teamId);
-      return { status: 200, body: { groups } };
-    }
-
-    if (method === 'POST' && path === '/groups') {
-      if (!isStaffRole(role)) {
-        return { status: 403, body: { fehler: 'Nur Staff oder Team Admins dürfen Gruppen verwalten.' } };
-      }
-      const label = String(body.label ?? '').trim().slice(0, 64);
-      const slug = sanitizeSlug(typeof body.slug === 'string' && body.slug.trim() ? body.slug : label);
-      if (!label || !slug) {
-        return { status: 400, body: { fehler: 'Gruppenname ist erforderlich.' } };
-      }
-      await ctx.db.query(
-        `INSERT INTO mod_attendance_groups (team_id, slug, label)
-         VALUES ($1, $2, $3)
-         ON CONFLICT (team_id, slug) DO UPDATE SET label = EXCLUDED.label`,
-        [teamId, slug, label]
-      );
-      return {
-        status: 201,
-        body: {
-          group: { teamId, slug, label, createdAt: new Date().toISOString() } satisfies AttendanceGroup,
-        },
-      };
-    }
-
-    const groupDeleteMatch = /^\/groups\/([^/]+)$/.exec(path);
-    if (method === 'DELETE' && groupDeleteMatch) {
-      if (!isStaffRole(role)) {
-        return { status: 403, body: { fehler: 'Nur Staff oder Team Admins dürfen Gruppen löschen.' } };
-      }
-      const slug = decodeURIComponent(groupDeleteMatch[1]);
-      await ctx.db.query(`DELETE FROM mod_attendance_groups WHERE team_id = $1 AND slug = $2`, [
-        teamId,
-        slug,
+    // 2. Event-Snapshot-Synchronisation aus SidelineOS-calendar
+    if (method === 'POST' && path === '/events/sync') {
+      await ensureCallerInRoster(ctx, spaceId, role, isReadOnly);
+      const [roster, seasonsInfo] = await Promise.all([
+        getRoster(ctx.db, spaceId),
+        ensureSpaceSeasons(ctx.db, spaceId, isReadOnly),
       ]);
-      return { status: 200, body: { ok: true } };
+      const incoming = Array.isArray(body.events) ? body.events : [];
+      const syncedIds: string[] = [];
+
+      for (const rawItem of incoming) {
+        const snap = parseSnapshotFromBody(rawItem, spaceId);
+        if (!snap) continue;
+        const link = await upsertEventLinkFromSnapshot({
+          db: ctx.db,
+          spaceId,
+          snapshot: snap,
+          roster,
+          activeSeason: seasonsInfo.activeSeason,
+          isReadOnly,
+        });
+        syncedIds.push(link.id);
+      }
+
+      return { status: 200, body: { synced: syncedIds.length, eventIds: syncedIds } };
     }
 
-    // 1c. Plugin-verwaltete Saisons (SDK v2.0 ersetzt Core-TeamKontext.aktiveSaison)
-    if (method === 'GET' && path === '/seasons') {
-      const info = await ensureTeamSeasons(ctx.db, teamId, isReadOnly);
-      return { status: 200, body: info };
-    }
-
-    if (method === 'POST' && path === '/seasons') {
-      if (role !== 'TEAM_ADMIN') {
-        return { status: 403, body: { fehler: 'Nur Team Admins dürfen Saisons anlegen.' } };
-      }
-      const rawLabel = String(body.label ?? body.seasonKey ?? '').trim().slice(0, 48);
-      const seasonKey = sanitizeSlug(
-        typeof body.seasonKey === 'string' && body.seasonKey.trim() ? body.seasonKey : rawLabel
-      );
-      if (!rawLabel || !seasonKey) {
-        return { status: 400, body: { fehler: 'Saisonname ist erforderlich.' } };
-      }
-      const setActive = Boolean(body.setActive);
-      if (setActive) {
-        await ctx.db.query(`UPDATE mod_attendance_seasons SET is_active = FALSE WHERE team_id = $1`, [
-          teamId,
-        ]);
-      }
-      await ctx.db.query(
-        `INSERT INTO mod_attendance_seasons (team_id, season_key, label, is_active)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (team_id, season_key) DO UPDATE SET
-           label = EXCLUDED.label,
-           is_active = CASE WHEN EXCLUDED.is_active THEN TRUE ELSE mod_attendance_seasons.is_active END`,
-        [teamId, seasonKey, rawLabel, setActive]
-      );
-      const info = await ensureTeamSeasons(ctx.db, teamId, isReadOnly);
-      return { status: 201, body: info };
-    }
-
-    const seasonActivateMatch = /^\/seasons\/([^/]+)\/activate$/.exec(path);
-    if (method === 'PUT' && seasonActivateMatch) {
-      if (role !== 'TEAM_ADMIN') {
-        return { status: 403, body: { fehler: 'Nur Team Admins dürfen die aktive Saison wechseln.' } };
-      }
-      const seasonKey = decodeURIComponent(seasonActivateMatch[1]);
-      const exists = await ctx.db.query<Record<string, unknown>>(
-        `SELECT season_key FROM mod_attendance_seasons WHERE team_id = $1 AND season_key = $2`,
-        [teamId, seasonKey]
-      );
-      if (exists.rows.length === 0) {
-        return { status: 404, body: { fehler: 'Saison nicht gefunden.' } };
-      }
-      await ctx.db.query(`UPDATE mod_attendance_seasons SET is_active = FALSE WHERE team_id = $1`, [
-        teamId,
-      ]);
-      await ctx.db.query(
-        `UPDATE mod_attendance_seasons SET is_active = TRUE WHERE team_id = $1 AND season_key = $2`,
-        [teamId, seasonKey]
-      );
-      const info = await ensureTeamSeasons(ctx.db, teamId, isReadOnly);
-      return { status: 200, body: info };
-    }
-
-    // 2. Bootstrap für Initialansicht
+    // 3. Space-Bootstrap
     if (method === 'GET' && path === '/bootstrap') {
-      await ensureCallerInRoster(ctx, teamId, role, isReadOnly);
-      const seasonsInfo = await ensureTeamSeasons(ctx.db, teamId, isReadOnly);
+      await ensureCallerInRoster(ctx, spaceId, role, isReadOnly);
+      const seasonsInfo = await ensureSpaceSeasons(ctx.db, spaceId, isReadOnly);
       const season =
         typeof req.query.season === 'string' && req.query.season.trim()
           ? req.query.season.trim()
           : seasonsInfo.activeSeason;
 
-      const [settings, userPrefRes, eventsRes, responsesRes, attachmentsRes, absencesRes, roster, groups] =
+      const [settings, userPrefRes, eventsRes, responsesRes, absencesRes, roster, groups] =
         await Promise.all([
-          getTeamSettings(ctx.db, teamId),
+          getSpaceSettings(ctx.db, spaceId),
           ctx.db.query<Record<string, unknown>>(
-            `SELECT * FROM mod_attendance_user_settings WHERE team_id = $1 AND user_uuid = $2`,
-            [teamId, userUuid]
+            `SELECT * FROM mod_attendance_user_settings
+             WHERE (space_id = $1 OR team_id = $1) AND user_uuid = $2
+             LIMIT 1`,
+            [spaceId, userUuid]
           ),
           ctx.db.query<Record<string, unknown>>(
-            `SELECT * FROM mod_attendance_events
-             WHERE team_id = $1 AND ($2 = 'ALL' OR season = $2)
+            `SELECT * FROM mod_attendance_event_links
+             WHERE space_id = $1 AND ($2 = 'ALL' OR season = $2)
              ORDER BY starts_at ASC`,
-            [teamId, season]
+            [spaceId, season]
           ),
           ctx.db.query<Record<string, unknown>>(
-            `SELECT * FROM mod_attendance_responses WHERE team_id = $1`,
-            [teamId]
-          ),
-          ctx.db.query<Record<string, unknown>>(
-            `SELECT event_id, COUNT(*)::int AS cnt FROM mod_attendance_event_attachments WHERE team_id = $1 GROUP BY event_id`,
-            [teamId]
+            `SELECT * FROM mod_attendance_responses WHERE space_id = $1 OR team_id = $1`,
+            [spaceId]
           ),
           isStaffRole(role)
             ? ctx.db.query<Record<string, unknown>>(
-                `SELECT * FROM mod_attendance_absences WHERE team_id = $1 ORDER BY starts_on DESC`,
-                [teamId]
+                `SELECT * FROM mod_attendance_absences WHERE space_id = $1 OR team_id = $1 ORDER BY starts_on DESC`,
+                [spaceId]
               )
             : ctx.db.query<Record<string, unknown>>(
-                `SELECT * FROM mod_attendance_absences WHERE team_id = $1 AND user_uuid = $2 ORDER BY starts_on DESC`,
-                [teamId, userUuid]
+                `SELECT * FROM mod_attendance_absences
+                 WHERE (space_id = $1 OR team_id = $1) AND user_uuid = $2
+                 ORDER BY starts_on DESC`,
+                [spaceId, userUuid]
               ),
-          getRoster(ctx.db, teamId),
-          getGroups(ctx.db, teamId),
+          getRoster(ctx.db, spaceId),
+          getGroups(ctx.db, spaceId),
         ]);
 
-      const userSettings = mapUserSettings(teamId, userUuid, userPrefRes.rows[0]);
-      const allResponses = responsesRes.rows.map(mapResponseRow);
+      const userSettings = mapUserSettings(spaceId, userUuid, userPrefRes.rows[0]);
       const responsesByEvent = new Map<string, AttendanceResponse[]>();
-      for (const r of allResponses) {
+      for (const row of responsesRes.rows) {
+        const r = mapResponseRow(row);
         const list = responsesByEvent.get(r.eventId) ?? [];
         list.push(r);
         responsesByEvent.set(r.eventId, list);
       }
 
-      const attachmentCounts = new Map<string, number>();
-      for (const row of attachmentsRes.rows) {
-        attachmentCounts.set(String(row.event_id), Number(row.cnt ?? 0));
-      }
-
       const now = new Date();
       const summaries: EventSummaryView[] = [];
       for (const row of eventsRes.rows) {
-        const ev = mapEventRow(row);
-        const isInvited = ev.invitedUserUuids.includes(userUuid);
+        const ev = mapEventLinkRow(row);
+        const isInvited =
+          ev.invitedUserUuids.includes(userUuid) ||
+          (ev.targetAll && ev.invitedUserUuids.length === 0 && !isGuestRole(role));
         if (!isStaffRole(role) && !isInvited && settings.nonInvitedVisibility === 'HIDDEN') {
           continue;
         }
@@ -1089,11 +1514,10 @@ export const backendPlugin: SidelineBackendPlugin = {
           buildEventSummary({
             event: ev,
             userUuid,
-            teamRolle: role,
+            spaceRole: role,
             isReadOnly,
             settings,
             responses: responsesByEvent.get(ev.id) ?? [],
-            attachmentCount: attachmentCounts.get(ev.id) ?? 0,
             now,
           })
         );
@@ -1110,401 +1534,139 @@ export const backendPlugin: SidelineBackendPlugin = {
           groups,
           seasons: seasonsInfo.seasons,
           activeSeason: seasonsInfo.activeSeason,
-          storageAvailable: Boolean(ctx.storage && ctx.hasPermission('storage:team-rw')),
         },
       };
     }
 
-    // 3. Termine auflisten
-    if (method === 'GET' && path === '/events') {
-      const seasonsInfo = await ensureTeamSeasons(ctx.db, teamId, isReadOnly);
-      const season =
-        typeof req.query.season === 'string' && req.query.season.trim()
-          ? req.query.season.trim()
-          : seasonsInfo.activeSeason;
-
-      const [settings, eventsRes, responsesRes, attachmentsRes] = await Promise.all([
-        getTeamSettings(ctx.db, teamId),
-        ctx.db.query<Record<string, unknown>>(
-          `SELECT * FROM mod_attendance_events WHERE team_id = $1 AND ($2 = 'ALL' OR season = $2) ORDER BY starts_at ASC`,
-          [teamId, season]
-        ),
-        ctx.db.query<Record<string, unknown>>(
-          `SELECT * FROM mod_attendance_responses WHERE team_id = $1`,
-          [teamId]
-        ),
-        ctx.db.query<Record<string, unknown>>(
-          `SELECT event_id, COUNT(*)::int AS cnt FROM mod_attendance_event_attachments WHERE team_id = $1 GROUP BY event_id`,
-          [teamId]
-        ),
+    // 4. Entity-Slot Ensure & Detail (`POST /entities/:eventId/ensure`, `GET /entities/:eventId`, `GET /events/:eventId`)
+    const ensureMatch = /^\/entities\/([^/]+)\/ensure$/.exec(path);
+    if (method === 'POST' && ensureMatch) {
+      const eventId = decodeURIComponent(ensureMatch[1]);
+      await ensureCallerInRoster(ctx, spaceId, role, isReadOnly);
+      const [settings, roster, seasonsInfo] = await Promise.all([
+        getSpaceSettings(ctx.db, spaceId),
+        getRoster(ctx.db, spaceId),
+        ensureSpaceSeasons(ctx.db, spaceId, isReadOnly),
       ]);
 
-      const responsesByEvent = new Map<string, AttendanceResponse[]>();
-      for (const row of responsesRes.rows) {
-        const r = mapResponseRow(row);
-        const list = responsesByEvent.get(r.eventId) ?? [];
-        list.push(r);
-        responsesByEvent.set(r.eventId, list);
-      }
-      const attachmentCounts = new Map<string, number>();
-      for (const row of attachmentsRes.rows) {
-        attachmentCounts.set(String(row.event_id), Number(row.cnt ?? 0));
-      }
+      const snap = parseSnapshotFromBody({ ...body, eventId }, spaceId) ?? {
+        eventId,
+        entityUri: buildCalendarEventUri(eventId),
+        spaceId,
+        title: 'Termin',
+        startsAt: new Date().toISOString(),
+        endsAt: new Date().toISOString(),
+      };
 
-      const events: EventSummaryView[] = [];
-      for (const row of eventsRes.rows) {
-        const ev = mapEventRow(row);
-        const isInvited = ev.invitedUserUuids.includes(userUuid);
-        if (!isStaffRole(role) && !isInvited && settings.nonInvitedVisibility === 'HIDDEN') {
-          continue;
-        }
-        events.push(
-          buildEventSummary({
-            event: ev,
-            userUuid,
-            teamRolle: role,
-            isReadOnly,
-            settings,
-            responses: responsesByEvent.get(ev.id) ?? [],
-            attachmentCount: attachmentCounts.get(ev.id) ?? 0,
-          })
-        );
-      }
-
-      return { status: 200, body: { events } };
-    }
-
-    // 4. Termin erstellen (Einzeltermin oder Serie -> einzelne Instanzen)
-    if (method === 'POST' && path === '/events') {
-      if (!isStaffRole(role)) {
-        return { status: 403, body: { fehler: 'Nur Staff oder Team Admins dürfen Termine anlegen.' } };
-      }
-
-      const title = String(body.title ?? '').trim();
-      const startsAt = String(body.startsAt ?? '').trim();
-      const endsAt = String(body.endsAt ?? '').trim();
-      if (!title || !startsAt || !endsAt) {
-        return { status: 400, body: { fehler: 'Titel, Startzeit und Endzeit sind erforderlich.' } };
-      }
-
-      const seasonsInfo = await ensureTeamSeasons(ctx.db, teamId, isReadOnly);
-      const category = VALID_CATEGORIES.has(body.category as EventCategory)
-        ? (body.category as EventCategory)
-        : 'TRAINING';
-      const season =
-        typeof body.season === 'string' && body.season.trim()
-          ? body.season.trim()
-          : seasonsInfo.activeSeason;
-      const description = String(body.description ?? '').trim();
-      const location = String(body.location ?? '').trim();
-      const cutoffMinutesOverride =
-        typeof body.cutoffMinutesOverride === 'number' &&
-        Number.isFinite(body.cutoffMinutesOverride) &&
-        body.cutoffMinutesOverride >= 0
-          ? Math.floor(body.cutoffMinutesOverride)
-          : null;
-
-      const targetAll = body.targetAll !== false;
-      const rawTargetGroups = Array.isArray(body.targetGroups)
-        ? body.targetGroups
-        : Array.isArray(body.targetUnits)
-          ? body.targetUnits
-          : [];
-      const targetGroups = rawTargetGroups.map((g) => String(g ?? '').trim()).filter(Boolean);
-      const targetPositions = Array.isArray(body.targetPositions)
-        ? body.targetPositions.map((p) => String(p).trim().toUpperCase()).filter(Boolean)
-        : [];
-      const targetRoles = Array.isArray(body.targetRoles)
-        ? body.targetRoles.map((r) => normalizeLegacyRole(r)).filter((r) => VALID_ROLES.has(r))
-        : [];
-      const targetUserUuids = Array.isArray(body.targetUserUuids)
-        ? body.targetUserUuids.map((u) => String(u).trim()).filter(Boolean)
-        : [];
-
-      const recurrenceKind: RecurrenceKind =
-        body.recurrenceKind === 'WEEKLY' || body.recurrenceKind === 'BIWEEKLY'
-          ? body.recurrenceKind
-          : 'NONE';
-      const untilDate = typeof body.untilDate === 'string' ? body.untilDate.trim() : undefined;
-
-      let slots;
-      try {
-        slots = generateSeriesOccurrences({
-          startsAtIso: startsAt,
-          endsAtIso: endsAt,
-          recurrenceKind,
-          untilDate,
-        });
-      } catch (err) {
-        return {
-          status: 400,
-          body: { fehler: err instanceof Error ? err.message : 'Ungültige Terminserie.' },
-        };
-      }
-
-      const roster = await getRoster(ctx.db, teamId);
-      const invitedUserUuids = resolveInvitedUserUuids(roster, {
-        targetAll,
-        targetGroups,
-        targetPositions,
-        targetRoles,
-        targetUserUuids,
+      const event = await upsertEventLinkFromSnapshot({
+        db: ctx.db,
+        spaceId,
+        snapshot: snap,
+        roster,
+        activeSeason: seasonsInfo.activeSeason,
+        isReadOnly,
       });
 
-      let seriesId: string | null = null;
-      if (recurrenceKind !== 'NONE' && slots.length > 1) {
-        seriesId = `ser-${crypto.randomUUID()}`;
-        await ctx.db.query(
-          `INSERT INTO mod_attendance_series (id, team_id, season, title, recurrence_kind, interval_count, until_date, created_by)
-           VALUES ($1, $2, $3, $4, $5, 1, $6, $7)`,
-          [seriesId, teamId, season, title, recurrenceKind, untilDate ?? '', userUuid]
-        );
-      }
-
-      const initialAttachments = Array.isArray(body.attachments) ? body.attachments : [];
-      const createdIds: string[] = [];
-
-      for (const slot of slots) {
-        const eventId = `evt-${crypto.randomUUID()}`;
-        await ctx.db.query(
-          `INSERT INTO mod_attendance_events (
-             id, team_id, season, series_id, title, description, category, location,
-             starts_at, ends_at, cutoff_minutes_override,
-             target_all, target_units_json, target_positions_json, target_roles_json,
-             target_user_uuids_json, invited_user_uuids_json, created_by
-           ) VALUES (
-             $1, $2, $3, $4, $5, $6, $7, $8,
-             $9, $10, $11,
-             $12, $13::jsonb, $14::jsonb, $15::jsonb,
-             $16::jsonb, $17::jsonb, $18
-           )`,
-          [
-            eventId,
-            teamId,
-            season,
-            seriesId,
-            title,
-            description,
-            category,
-            location,
-            slot.startsAt,
-            slot.endsAt,
-            cutoffMinutesOverride,
-            targetAll,
-            JSON.stringify(targetGroups),
-            JSON.stringify(targetPositions),
-            JSON.stringify(targetRoles),
-            JSON.stringify(targetUserUuids),
-            JSON.stringify(invitedUserUuids),
-            userUuid,
-          ]
-        );
-
-        for (const rawAtt of initialAttachments) {
-          if (!rawAtt || typeof rawAtt !== 'object') continue;
-          const att = rawAtt as Record<string, unknown>;
-          const attTitle = String(att.title ?? '').trim();
-          const attUrl = String(att.url ?? '').trim();
-          if (!attTitle || !attUrl || !isSafeHttpUrl(attUrl)) continue;
-          await ctx.db.query(
-            `INSERT INTO mod_attendance_event_attachments (id, event_id, team_id, kind, title, url, created_by)
-             VALUES ($1, $2, $3, 'LINK', $4, $5, $6)`,
-            [`att-${crypto.randomUUID()}`, eventId, teamId, attTitle, attUrl, userUuid]
-          );
-        }
-
-        await applyAbsencesForEvent(ctx.db, teamId, {
-          id: eventId,
-          teamId,
-          season,
-          seriesId,
-          title,
-          description,
-          category,
-          location,
-          startsAt: slot.startsAt,
-          endsAt: slot.endsAt,
-          cutoffMinutesOverride,
-          targetAll,
-          targetGroups,
-          targetPositions,
-          targetRoles,
-          targetUserUuids,
-          invitedUserUuids,
-          createdBy: userUuid,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        });
-
-        createdIds.push(eventId);
-      }
-
-      if (invitedUserUuids.length > 0) {
-        await safeSendNotification(ctx, {
-          eventType: 'attendance.event_created',
-          title: createdIds.length > 1 ? `Neue Terminserie: ${title}` : `Neuer Termin: ${title}`,
-          message:
-            createdIds.length > 1
-              ? `${createdIds.length} Termine wurden angelegt. Bitte trage deine Verfügbarkeit pro Termin ein.`
-              : `Du bist zu "${title}" eingeladen. Bitte gib deine Rückmeldung ab.`,
-          linkPath:
-            createdIds.length === 1
-              ? `/modules/attendance/overview?event=${encodeURIComponent(createdIds[0])}`
-              : '/modules/attendance/overview',
-          priority: 'info',
-          recipientUserUuids: invitedUserUuids,
-          metadata: { eventIds: createdIds, seriesId },
-        });
-      }
-
-      return { status: 201, body: { eventIds: createdIds, seriesId, count: createdIds.length } };
-    }
-
-    // 5. Einzeltermin-Detail abrufen
-    const eventDetailMatch = /^\/events\/([^/]+)$/.exec(path);
-    if (method === 'GET' && eventDetailMatch) {
-      const eventId = decodeURIComponent(eventDetailMatch[1]);
-      const [settings, evRes, respRes, ciRes, attRes, roster] = await Promise.all([
-        getTeamSettings(ctx.db, teamId),
-        ctx.db.query<Record<string, unknown>>(
-          `SELECT * FROM mod_attendance_events WHERE id = $1 AND team_id = $2`,
-          [eventId, teamId]
-        ),
-        ctx.db.query<Record<string, unknown>>(
-          `SELECT * FROM mod_attendance_responses WHERE event_id = $1 AND team_id = $2`,
-          [eventId, teamId]
-        ),
-        ctx.db.query<Record<string, unknown>>(
-          `SELECT * FROM mod_attendance_checkins WHERE event_id = $1 AND team_id = $2`,
-          [eventId, teamId]
-        ),
-        ctx.db.query<Record<string, unknown>>(
-          `SELECT * FROM mod_attendance_event_attachments WHERE event_id = $1 AND team_id = $2 ORDER BY created_at ASC`,
-          [eventId, teamId]
-        ),
-        getRoster(ctx.db, teamId),
-      ]);
-
-      if (evRes.rows.length === 0) {
-        return { status: 404, body: { fehler: 'Termin nicht gefunden.' } };
-      }
-
-      const ev = mapEventRow(evRes.rows[0]);
-      const isInvited = ev.invitedUserUuids.includes(userUuid);
-
+      const isInvited =
+        event.invitedUserUuids.includes(userUuid) ||
+        (event.targetAll && event.invitedUserUuids.length === 0);
       if (!isStaffRole(role) && !isInvited && settings.nonInvitedVisibility === 'HIDDEN') {
         return { status: 403, body: { fehler: 'Kein Zugriff auf diesen Termin.' } };
       }
 
-      const responses = respRes.rows.map(mapResponseRow);
-      const attachments = attRes.rows.map(mapAttachmentRow);
-      const checkins = ciRes.rows.map(mapCheckInRow);
-
-      const summary = buildEventSummary({
-        event: ev,
+      const detail = await buildEventDetailPayload({
+        db: ctx.db,
+        spaceId,
+        event,
         userUuid,
-        teamRolle: role,
+        spaceRole: role,
         isReadOnly,
         settings,
-        responses,
-        attachmentCount: attachments.length,
+        roster,
       });
-
-      const rosterById = new Map(roster.map((m) => [m.userUuid, m]));
-      const responseById = new Map(responses.map((r) => [r.userUuid, r]));
-      const checkinById = new Map(checkins.map((c) => [c.userUuid, c]));
-
-      const hideOtherResponses = !isStaffRole(role) && settings.responseVisibility === 'STAFF_ONLY';
-
-      const participants: EventParticipantView[] = ev.invitedUserUuids.map((uid) => {
-        const member: RosterMember = rosterById.get(uid) ?? {
-          userUuid: uid,
-          vollerName: uid,
-          benutzername: uid,
-          rolle: 'MEMBER',
-          groups: [],
-          position: '',
-          trikotNummer: '',
-          status: 'ACTIVE',
-        };
-        const resp = responseById.get(uid) ?? null;
-        const visibleResp = hideOtherResponses && uid !== userUuid ? null : resp;
-        const visibleCheckin = isStaffRole(role) ? (checkinById.get(uid) ?? null) : null;
-        return {
-          member,
-          response: visibleResp,
-          checkin: visibleCheckin,
-        };
-      });
-
-      const detail: EventDetailView = {
-        event: summary,
-        attachments,
-        participants,
-        responsesHiddenForRole: hideOtherResponses,
-      };
-
       return { status: 200, body: detail };
     }
 
-    // 6. Termin bearbeiten
-    if (method === 'PATCH' && eventDetailMatch) {
+    const detailMatch = /^\/(?:entities|events)\/([^/]+)$/.exec(path);
+    if (method === 'GET' && detailMatch) {
+      const eventId = decodeURIComponent(detailMatch[1]);
+      const [settings, evRes, roster] = await Promise.all([
+        getSpaceSettings(ctx.db, spaceId),
+        ctx.db.query<Record<string, unknown>>(
+          `SELECT * FROM mod_attendance_event_links WHERE event_id = $1 AND space_id = $2`,
+          [eventId, spaceId]
+        ),
+        getRoster(ctx.db, spaceId),
+      ]);
+
+      if (evRes.rows.length === 0) {
+        return { status: 404, body: { fehler: 'Termin-Verknüpfung nicht gefunden.' } };
+      }
+
+      const event = mapEventLinkRow(evRes.rows[0]);
+      const isInvited = event.invitedUserUuids.includes(userUuid);
+      if (!isStaffRole(role) && !isInvited && settings.nonInvitedVisibility === 'HIDDEN') {
+        return { status: 403, body: { fehler: 'Kein Zugriff auf diesen Termin.' } };
+      }
+
+      const detail = await buildEventDetailPayload({
+        db: ctx.db,
+        spaceId,
+        event,
+        userUuid,
+        spaceRole: role,
+        isReadOnly,
+        settings,
+        roster,
+      });
+      return { status: 200, body: detail };
+    }
+
+    // 5. Anwesenheits-Regeln pro Calendar-Termin anpassen (`PATCH /entities/:eventId/rules`)
+    const rulesMatch = /^\/entities\/([^/]+)\/rules$/.exec(path);
+    if (method === 'PATCH' && rulesMatch) {
       if (!isStaffRole(role)) {
-        return { status: 403, body: { fehler: 'Nur Staff oder Team Admins dürfen Termine bearbeiten.' } };
+        return {
+          status: 403,
+          body: { fehler: 'Nur Staff oder Space Admins dürfen Einladungsregeln ändern.' },
+        };
       }
-      const eventId = decodeURIComponent(eventDetailMatch[1]);
-      const existingRes = await ctx.db.query<Record<string, unknown>>(
-        `SELECT * FROM mod_attendance_events WHERE id = $1 AND team_id = $2`,
-        [eventId, teamId]
-      );
-      if (existingRes.rows.length === 0) {
-        return { status: 404, body: { fehler: 'Termin nicht gefunden.' } };
-      }
-      const current = mapEventRow(existingRes.rows[0]);
-
-      const title =
-        typeof body.title === 'string' && body.title.trim() ? body.title.trim() : current.title;
-      const description =
-        typeof body.description === 'string' ? body.description.trim() : current.description;
-      const location = typeof body.location === 'string' ? body.location.trim() : current.location;
-      const category = VALID_CATEGORIES.has(body.category as EventCategory)
-        ? (body.category as EventCategory)
-        : current.category;
-      const startsAt =
-        typeof body.startsAt === 'string' && body.startsAt ? body.startsAt : current.startsAt;
-      const endsAt = typeof body.endsAt === 'string' && body.endsAt ? body.endsAt : current.endsAt;
-
-      if (Date.parse(endsAt) <= Date.parse(startsAt)) {
-        return { status: 400, body: { fehler: 'Endzeit muss nach Startzeit liegen.' } };
+      const eventId = decodeURIComponent(rulesMatch[1]);
+      const [evRes, roster, settings] = await Promise.all([
+        ctx.db.query<Record<string, unknown>>(
+          `SELECT * FROM mod_attendance_event_links WHERE event_id = $1 AND space_id = $2`,
+          [eventId, spaceId]
+        ),
+        getRoster(ctx.db, spaceId),
+        getSpaceSettings(ctx.db, spaceId),
+      ]);
+      if (evRes.rows.length === 0) {
+        return { status: 404, body: { fehler: 'Termin-Verknüpfung nicht gefunden.' } };
       }
 
+      const existing = mapEventLinkRow(evRes.rows[0]);
+      const targetAll = body.targetAll !== undefined ? Boolean(body.targetAll) : existing.targetAll;
+      const targetGroups = Array.isArray(body.targetGroups)
+        ? body.targetGroups.map((g) => String(g ?? '').trim()).filter(Boolean)
+        : existing.targetGroups;
+      const targetPositions = Array.isArray(body.targetPositions)
+        ? body.targetPositions.map((p) => String(p).trim().toUpperCase()).filter(Boolean)
+        : existing.targetPositions;
+      const targetRoles = Array.isArray(body.targetRoles)
+        ? body.targetRoles.map((r) => normalizeLegacyRole(r)).filter((r) => VALID_ROLES.has(r))
+        : existing.targetRoles;
+      const targetUserUuids = Array.isArray(body.targetUserUuids)
+        ? body.targetUserUuids.map((u) => String(u).trim()).filter(Boolean)
+        : existing.targetUserUuids;
       const cutoffMinutesOverride =
         body.cutoffMinutesOverride === null
           ? null
-          : typeof body.cutoffMinutesOverride === 'number' && body.cutoffMinutesOverride >= 0
+          : typeof body.cutoffMinutesOverride === 'number' &&
+              Number.isFinite(body.cutoffMinutesOverride) &&
+              body.cutoffMinutesOverride >= 0
             ? Math.floor(body.cutoffMinutesOverride)
-            : current.cutoffMinutesOverride;
+            : existing.cutoffMinutesOverride;
 
-      const targetAll = typeof body.targetAll === 'boolean' ? body.targetAll : current.targetAll;
-      const rawTargetGroups = Array.isArray(body.targetGroups)
-        ? body.targetGroups
-        : Array.isArray(body.targetUnits)
-          ? body.targetUnits
-          : null;
-      const targetGroups = rawTargetGroups
-        ? rawTargetGroups.map((g) => String(g ?? '').trim()).filter(Boolean)
-        : current.targetGroups;
-      const targetPositions = Array.isArray(body.targetPositions)
-        ? body.targetPositions.map((p) => String(p).trim().toUpperCase()).filter(Boolean)
-        : current.targetPositions;
-      const targetRoles = Array.isArray(body.targetRoles)
-        ? body.targetRoles.map((r) => normalizeLegacyRole(r)).filter((r) => VALID_ROLES.has(r))
-        : current.targetRoles;
-      const targetUserUuids = Array.isArray(body.targetUserUuids)
-        ? body.targetUserUuids.map((u) => String(u).trim()).filter(Boolean)
-        : current.targetUserUuids;
-
-      const roster = await getRoster(ctx.db, teamId);
       const invitedUserUuids = resolveInvitedUserUuids(roster, {
         targetAll,
         targetGroups,
@@ -1514,20 +1676,17 @@ export const backendPlugin: SidelineBackendPlugin = {
       });
 
       await ctx.db.query(
-        `UPDATE mod_attendance_events SET
-           title = $1, description = $2, location = $3, category = $4,
-           starts_at = $5, ends_at = $6, cutoff_minutes_override = $7,
-           target_all = $8, target_units_json = $9::jsonb, target_positions_json = $10::jsonb,
-           target_roles_json = $11::jsonb, target_user_uuids_json = $12::jsonb,
-           invited_user_uuids_json = $13::jsonb, updated_at = NOW()
-         WHERE id = $14 AND team_id = $15`,
+        `UPDATE mod_attendance_event_links
+         SET cutoff_minutes_override = $1,
+             target_all = $2,
+             target_groups_json = $3::jsonb,
+             target_positions_json = $4::jsonb,
+             target_roles_json = $5::jsonb,
+             target_user_uuids_json = $6::jsonb,
+             invited_user_uuids_json = $7::jsonb,
+             updated_at = NOW()
+         WHERE event_id = $8 AND space_id = $9`,
         [
-          title,
-          description,
-          location,
-          category,
-          startsAt,
-          endsAt,
           cutoffMinutesOverride,
           targetAll,
           JSON.stringify(targetGroups),
@@ -1536,18 +1695,12 @@ export const backendPlugin: SidelineBackendPlugin = {
           JSON.stringify(targetUserUuids),
           JSON.stringify(invitedUserUuids),
           eventId,
-          teamId,
+          spaceId,
         ]
       );
 
-      await applyAbsencesForEvent(ctx.db, teamId, {
-        ...current,
-        title,
-        description,
-        location,
-        category,
-        startsAt,
-        endsAt,
+      const updatedEvent: AttendanceEvent = {
+        ...existing,
         cutoffMinutesOverride,
         targetAll,
         targetGroups,
@@ -1555,509 +1708,265 @@ export const backendPlugin: SidelineBackendPlugin = {
         targetRoles,
         targetUserUuids,
         invitedUserUuids,
-      });
-
-      await safeSendNotification(ctx, {
-        eventType: 'attendance.event_updated',
-        title: `Termin aktualisiert: ${title}`,
-        message: 'Details oder Zielgruppe des Termins wurden angepasst.',
-        linkPath: `/modules/attendance/overview?event=${encodeURIComponent(eventId)}`,
-        priority: 'info',
-        recipientUserUuids: invitedUserUuids,
-        metadata: { eventId },
-      });
-
-      return { status: 200, body: { ok: true, eventId, invitedUserUuids } };
-    }
-
-    // 7. Termin löschen
-    if (method === 'DELETE' && eventDetailMatch) {
-      if (!isStaffRole(role)) {
-        return { status: 403, body: { fehler: 'Nur Staff oder Team Admins dürfen Termine löschen.' } };
-      }
-      const eventId = decodeURIComponent(eventDetailMatch[1]);
-      const scope = req.query.scope === 'series' ? 'series' : 'single';
-      const evRes = await ctx.db.query<Record<string, unknown>>(
-        `SELECT series_id FROM mod_attendance_events WHERE id = $1 AND team_id = $2`,
-        [eventId, teamId]
-      );
-      if (evRes.rows.length === 0) {
-        return { status: 404, body: { fehler: 'Termin nicht gefunden.' } };
-      }
-      const seriesId = evRes.rows[0].series_id ? String(evRes.rows[0].series_id) : null;
-
-      const deleteStorageObjectsForEvent = async (targetEventId: string) => {
-        if (!ctx.storage || !ctx.hasPermission('storage:team-rw')) return;
-        const attRes = await ctx.db.query<Record<string, unknown>>(
-          `SELECT storage_key, file_size_bytes FROM mod_attendance_event_attachments WHERE event_id = $1 AND team_id = $2`,
-          [targetEventId, teamId]
-        );
-        for (const row of attRes.rows) {
-          const storageKey = row.storage_key ? String(row.storage_key) : null;
-          if (!storageKey) continue;
-          const bytes =
-            typeof row.file_size_bytes === 'number'
-              ? row.file_size_bytes
-              : typeof row.file_size_bytes === 'string' && Number.isFinite(Number(row.file_size_bytes))
-                ? Number(row.file_size_bytes)
-                : undefined;
-          try {
-            await ctx.storage.deleteObject(storageKey, bytes);
-          } catch {
-            // Storage-Cleanup darf das Löschen nicht blockieren
-          }
-        }
+        updatedAt: new Date().toISOString(),
       };
+      await applyAbsencesForEvent(ctx.db, spaceId, updatedEvent);
 
-      if (scope === 'series' && seriesId) {
-        const idsRes = await ctx.db.query<{ id: string }>(
-          `SELECT id FROM mod_attendance_events WHERE team_id = $1 AND series_id = $2`,
-          [teamId, seriesId]
-        );
-        const ids = idsRes.rows.map((r) => r.id);
-        for (const id of ids) {
-          await deleteStorageObjectsForEvent(id);
-          await ctx.db.query(`DELETE FROM mod_attendance_responses WHERE event_id = $1`, [id]);
-          await ctx.db.query(`DELETE FROM mod_attendance_checkins WHERE event_id = $1`, [id]);
-          await ctx.db.query(`DELETE FROM mod_attendance_event_attachments WHERE event_id = $1`, [id]);
-          await ctx.db.query(`DELETE FROM mod_attendance_reminder_log WHERE event_id = $1`, [id]);
-        }
-        await ctx.db.query(`DELETE FROM mod_attendance_events WHERE team_id = $1 AND series_id = $2`, [
-          teamId,
-          seriesId,
-        ]);
-        await ctx.db.query(`DELETE FROM mod_attendance_series WHERE id = $1 AND team_id = $2`, [
-          seriesId,
-          teamId,
-        ]);
-      } else {
-        await deleteStorageObjectsForEvent(eventId);
-        await ctx.db.query(`DELETE FROM mod_attendance_responses WHERE event_id = $1`, [eventId]);
-        await ctx.db.query(`DELETE FROM mod_attendance_checkins WHERE event_id = $1`, [eventId]);
-        await ctx.db.query(`DELETE FROM mod_attendance_event_attachments WHERE event_id = $1`, [eventId]);
-        await ctx.db.query(`DELETE FROM mod_attendance_reminder_log WHERE event_id = $1`, [eventId]);
-        await ctx.db.query(`DELETE FROM mod_attendance_events WHERE id = $1 AND team_id = $2`, [
-          eventId,
-          teamId,
-        ]);
-      }
-
-      return { status: 200, body: { ok: true } };
+      const detail = await buildEventDetailPayload({
+        db: ctx.db,
+        spaceId,
+        event: updatedEvent,
+        userUuid,
+        spaceRole: role,
+        isReadOnly,
+        settings,
+        roster,
+      });
+      return { status: 200, body: detail };
     }
 
-    // 8. Rückmeldung (4-Stufen-Statusmodell + Kommentar + Fristenprüfung)
-    const rsvpMatch = /^\/events\/([^/]+)\/rsvp$/.exec(path);
+    // 6. 4-Stufen-Rückmeldung (RSVP) (`PUT /entities/:eventId/rsvp` & `/events/:eventId/rsvp`)
+    const rsvpMatch = /^\/(?:entities|events)\/([^/]+)\/rsvp$/.exec(path);
     if (method === 'PUT' && rsvpMatch) {
       const eventId = decodeURIComponent(rsvpMatch[1]);
-      const status = body.status as AttendanceStatus;
+      const status = String(body.status ?? '').toUpperCase() as AttendanceStatus;
       if (!VALID_STATUSES.has(status)) {
-        return { status: 400, body: { fehler: 'Ungültiger Anwesenheits-Status.' } };
+        return {
+          status: 400,
+          body: { fehler: 'Ungültiger Status (PRESENT, INACTIVE, UNCERTAIN, ABSENT).' },
+        };
       }
-
+      const comment = String(body.comment ?? '').trim().slice(0, 500);
       const targetUserUuid =
-        isStaffRole(role) && typeof body.targetUserUuid === 'string' && body.targetUserUuid.trim()
+        typeof body.targetUserUuid === 'string' && body.targetUserUuid.trim()
           ? body.targetUserUuid.trim()
           : userUuid;
 
       if (targetUserUuid !== userUuid && !isStaffRole(role)) {
-        return { status: 403, body: { fehler: 'Nur Staff oder Team Admins dürfen fremde Rückmeldungen ändern.' } };
-      }
-
-      const [settings, evRes] = await Promise.all([
-        getTeamSettings(ctx.db, teamId),
-        ctx.db.query<Record<string, unknown>>(
-          `SELECT * FROM mod_attendance_events WHERE id = $1 AND team_id = $2`,
-          [eventId, teamId]
-        ),
-      ]);
-      if (evRes.rows.length === 0) {
-        return { status: 404, body: { fehler: 'Termin nicht gefunden.' } };
-      }
-      const ev = mapEventRow(evRes.rows[0]);
-      const isTargetInvited = ev.invitedUserUuids.includes(targetUserUuid);
-      if (!isTargetInvited) {
         return {
           status: 403,
-          body: { fehler: 'Nur über die Zielgruppe eingeladene Nutzer können sich eintragen.' },
+          body: { fehler: 'Nur Staff oder Space Admins dürfen für andere Personen antworten.' },
         };
       }
 
-      const cutoffMinutes = getEffectiveCutoffMinutes(
+      await ensureCallerInRoster(ctx, spaceId, role, isReadOnly);
+      const [settings, evRes, roster, seasonsInfo] = await Promise.all([
+        getSpaceSettings(ctx.db, spaceId),
+        ctx.db.query<Record<string, unknown>>(
+          `SELECT * FROM mod_attendance_event_links WHERE event_id = $1 AND space_id = $2`,
+          [eventId, spaceId]
+        ),
+        getRoster(ctx.db, spaceId),
+        ensureSpaceSeasons(ctx.db, spaceId, isReadOnly),
+      ]);
+
+      let ev: AttendanceEvent;
+      if (evRes.rows.length > 0) {
+        ev = mapEventLinkRow(evRes.rows[0]);
+      } else if (body.eventSnapshot) {
+        const snap = parseSnapshotFromBody({ ...(body.eventSnapshot as Record<string, unknown>), eventId }, spaceId);
+        if (!snap) {
+          return { status: 404, body: { fehler: 'Termin-Verknüpfung nicht gefunden.' } };
+        }
+        ev = await upsertEventLinkFromSnapshot({
+          db: ctx.db,
+          spaceId,
+          snapshot: snap,
+          roster,
+          activeSeason: seasonsInfo.activeSeason,
+          isReadOnly,
+        });
+      } else {
+        return { status: 404, body: { fehler: 'Termin-Verknüpfung nicht gefunden.' } };
+      }
+
+      if (ev.eventStatus === 'CANCELLED') {
+        return { status: 409, body: { fehler: 'Dieser Termin wurde abgesagt.' } };
+      }
+
+      const isTargetInvited =
+        ev.invitedUserUuids.includes(targetUserUuid) ||
+        (ev.targetAll && ev.invitedUserUuids.length === 0);
+
+      const effectiveCutoff = getEffectiveCutoffMinutes(
         ev.cutoffMinutesOverride,
         settings.defaultCutoffMinutes
       );
-      const evaluation = canEditRsvp({
+      const cutoffEval = canEditRsvp({
         startsAtIso: ev.startsAt,
-        cutoffMinutes,
-        teamRolle: role,
+        cutoffMinutes: effectiveCutoff,
+        spaceRole: role,
         isInvited: isTargetInvited,
         isReadOnly,
       });
 
-      if (!evaluation.allowed) {
-        return {
-          status: 403,
-          body: { fehler: 'Die Rückmeldefrist für diesen Termin ist abgelaufen.' },
-        };
+      if (!cutoffEval.allowed) {
+        const errMsg =
+          cutoffEval.reason === 'DEADLINE_PASSED'
+            ? 'Die Rückmeldefrist ist abgelaufen.'
+            : cutoffEval.reason === 'NOT_INVITED'
+              ? 'Du bist zu diesem Termin nicht eingeladen.'
+              : 'Rückmeldung nicht erlaubt.';
+        return { status: 403, body: { fehler: errMsg, reason: cutoffEval.reason } };
       }
 
-      const comment = String(body.comment ?? '').trim().slice(0, 500);
       await ctx.db.query(
         `INSERT INTO mod_attendance_responses (
-           event_id, team_id, user_uuid, status, comment, source, absence_id, manual_override, updated_by, updated_at
-         ) VALUES ($1, $2, $3, $4, $5, 'MANUAL', NULL, TRUE, $6, NOW())
+           event_id, entity_uri, team_id, space_id, user_uuid, status, comment, source, absence_id, manual_override, updated_by, updated_at
+         ) VALUES ($1, $2, $3, $3, $4, $5, $6, 'MANUAL', NULL, TRUE, $7, NOW())
          ON CONFLICT (event_id, user_uuid) DO UPDATE SET
+           entity_uri = EXCLUDED.entity_uri,
+           space_id = EXCLUDED.space_id,
            status = EXCLUDED.status,
            comment = EXCLUDED.comment,
            source = 'MANUAL',
+           absence_id = NULL,
            manual_override = TRUE,
            updated_by = EXCLUDED.updated_by,
            updated_at = NOW()`,
-        [eventId, teamId, targetUserUuid, status, comment, userUuid]
+        [eventId, ev.entityUri, spaceId, targetUserUuid, status, comment, userUuid]
       );
+
+      await safeEmitMetric(ctx, 'attendance.rsvp_submitted');
+
+      if (targetUserUuid !== userUuid) {
+        await safeSendNotification(ctx, {
+          eventType: 'attendance.staff_override',
+          title: `Anwesenheit aktualisiert: ${ev.title}`,
+          message: `Dein Status wurde durch Staff auf „${status}“ gesetzt.`,
+          linkPath: `/spaces/${encodeURIComponent(spaceId)}/modules/calendar/event/${encodeURIComponent(ev.id)}`,
+          priority: 'info',
+          recipientUserUuids: [targetUserUuid],
+          metadata: { eventId: ev.id, entityUri: ev.entityUri, status },
+        });
+      }
+
+      const savedResponse: AttendanceResponse = {
+        eventId,
+        entityUri: ev.entityUri,
+        spaceId,
+        userUuid: targetUserUuid,
+        status,
+        comment,
+        source: 'MANUAL',
+        absenceId: null,
+        manualOverride: true,
+        updatedBy: userUuid,
+        updatedAt: new Date().toISOString(),
+      };
+
+      return { status: 200, body: { ok: true, response: savedResponse } };
+    }
+
+    // 7. Live-Check-In (`PUT /entities/:eventId/checkins` & `/events/:eventId/checkins`)
+    const checkinMatch = /^\/(?:entities|events)\/([^/]+)\/checkins$/.exec(path);
+    if (method === 'PUT' && checkinMatch) {
+      if (!isStaffRole(role)) {
+        return {
+          status: 403,
+          body: { fehler: 'Nur Staff oder Space Admins dürfen den Live-Check-In führen.' },
+        };
+      }
+      const eventId = decodeURIComponent(checkinMatch[1]);
+      const targetUserUuid = String(body.userUuid ?? '').trim();
+      const actualStatus = String(body.actualStatus ?? '').toUpperCase() as CheckInStatus;
+      const note = String(body.note ?? '').trim().slice(0, 300);
+
+      if (!targetUserUuid || !VALID_CHECKIN_STATUSES.has(actualStatus)) {
+        return {
+          status: 400,
+          body: { fehler: 'userUuid und gültiger actualStatus (PRESENT, INACTIVE, ABSENT) erforderlich.' },
+        };
+      }
+
+      const evRes = await ctx.db.query<Record<string, unknown>>(
+        `SELECT entity_uri FROM mod_attendance_event_links WHERE event_id = $1 AND space_id = $2`,
+        [eventId, spaceId]
+      );
+      if (evRes.rows.length === 0) {
+        return { status: 404, body: { fehler: 'Termin-Verknüpfung nicht gefunden.' } };
+      }
+      const entityUri = String(evRes.rows[0].entity_uri || buildCalendarEventUri(eventId));
+
+      await ctx.db.query(
+        `INSERT INTO mod_attendance_checkins (
+           event_id, entity_uri, team_id, space_id, user_uuid, actual_status, note, checked_by, checked_at
+         ) VALUES ($1, $2, $3, $3, $4, $5, $6, $7, NOW())
+         ON CONFLICT (event_id, user_uuid) DO UPDATE SET
+           entity_uri = EXCLUDED.entity_uri,
+           space_id = EXCLUDED.space_id,
+           actual_status = EXCLUDED.actual_status,
+           note = EXCLUDED.note,
+           checked_by = EXCLUDED.checked_by,
+           checked_at = NOW()`,
+        [eventId, entityUri, spaceId, targetUserUuid, actualStatus, note, userUuid]
+      );
+
+      await safeEmitMetric(ctx, 'attendance.checkin_recorded');
 
       return {
         status: 200,
         body: {
-          ok: true,
-          response: {
+          checkin: {
             eventId,
-            teamId,
+            entityUri,
+            spaceId,
             userUuid: targetUserUuid,
-            status,
-            comment,
-            source: 'MANUAL',
-            absenceId: null,
-            manualOverride: true,
-            updatedBy: userUuid,
-            updatedAt: new Date().toISOString(),
-          } satisfies AttendanceResponse,
+            actualStatus,
+            note,
+            checkedBy: userUuid,
+            checkedAt: new Date().toISOString(),
+          } satisfies AttendanceCheckIn,
         },
       };
     }
 
-    // 9a. Storage Presign Upload für Datei-Anhänge (nur TEAM_ADMIN / STAFF)
-    const presignMatch = /^\/events\/([^/]+)\/attachments\/presign-upload$/.exec(path);
-    if (method === 'POST' && presignMatch) {
-      if (!isStaffRole(role)) {
-        return {
-          status: 403,
-          body: { fehler: 'Nur Staff oder Team Admins dürfen Dateien anhängen.' },
-        };
-      }
-      if (!ctx.storage || !ctx.hasPermission('storage:team-rw')) {
-        return {
-          status: 503,
-          body: { fehler: 'Team-Storage ist für dieses Plugin aktuell nicht verfügbar.' },
-        };
-      }
-
-      const eventId = decodeURIComponent(presignMatch[1]);
-      const evRes = await ctx.db.query<Record<string, unknown>>(
-        `SELECT id FROM mod_attendance_events WHERE id = $1 AND team_id = $2`,
-        [eventId, teamId]
-      );
-      if (evRes.rows.length === 0) {
-        return { status: 404, body: { fehler: 'Termin nicht gefunden.' } };
-      }
-
-      const fileName = sanitizeFilename(String(body.fileName ?? 'datei'));
-      const contentType =
-        typeof body.contentType === 'string' && body.contentType.trim()
-          ? body.contentType.trim()
-          : 'application/octet-stream';
-      const fileSizeBytes = Number(body.fileSizeBytes);
-      if (!Number.isFinite(fileSizeBytes) || fileSizeBytes <= 0) {
-        return {
-          status: 400,
-          body: { fehler: 'fileSizeBytes muss eine positive Dateigröße in Bytes sein.' },
-        };
-      }
-
-      const objectPath = `events/${eventId}/${crypto.randomUUID()}-${fileName}`;
-      try {
-        const signed = await ctx.storage.getSignedUploadUrl({
-          objectPath,
-          contentType,
-          fileSizeBytes: Math.floor(fileSizeBytes),
-        });
-        return {
-          status: 200,
-          body: {
-            uploadUrl: signed.url,
-            storageKey: objectPath,
-            key: signed.key,
-            expiresIn: signed.expiresIn,
-          },
-        };
-      } catch (err) {
-        const mapped = extractStorageError(err);
-        return { status: mapped.status, body: { fehler: mapped.message, code: mapped.code } };
-      }
-    }
-
-    // 9b. Termingebundene Anhänge (Link & Storage-Datei — nur TEAM_ADMIN / STAFF)
-    const attachmentsMatch = /^\/events\/([^/]+)\/attachments$/.exec(path);
-    if (method === 'POST' && attachmentsMatch) {
-      const eventId = decodeURIComponent(attachmentsMatch[1]);
-      const evRes = await ctx.db.query<Record<string, unknown>>(
-        `SELECT * FROM mod_attendance_events WHERE id = $1 AND team_id = $2`,
-        [eventId, teamId]
-      );
-      if (evRes.rows.length === 0) {
-        return { status: 404, body: { fehler: 'Termin nicht gefunden.' } };
-      }
-      const ev = mapEventRow(evRes.rows[0]);
-      if (!isStaffRole(role)) {
-        return {
-          status: 403,
-          body: { fehler: 'Nur Staff oder Team Admins dürfen Links und Anhänge hinzufügen.' },
-        };
-      }
-
-      const kind: AttachmentKind =
-        body.kind === 'STORAGE_FILE'
-          ? 'STORAGE_FILE'
-          : body.kind === 'CORE_ATTACHMENT'
-            ? 'CORE_ATTACHMENT'
-            : 'LINK';
-      const title = String(body.title ?? '').trim();
-      const url = String(body.url ?? '').trim();
-      const coreAttachmentId =
-        typeof body.coreAttachmentId === 'string' && body.coreAttachmentId.trim()
-          ? body.coreAttachmentId.trim()
-          : null;
-      const storageKey =
-        typeof body.storageKey === 'string' && body.storageKey.trim()
-          ? body.storageKey.trim()
-          : null;
-      const fileSizeBytes =
-        typeof body.fileSizeBytes === 'number' && Number.isFinite(body.fileSizeBytes) && body.fileSizeBytes >= 0
-          ? Math.floor(body.fileSizeBytes)
-          : null;
-      const mimeType = typeof body.mimeType === 'string' && body.mimeType.trim() ? body.mimeType.trim() : null;
-
-      if (!title) {
-        return { status: 400, body: { fehler: 'Titel des Anhangs ist erforderlich.' } };
-      }
-      if (kind === 'LINK' && (!url || !isSafeHttpUrl(url))) {
-        return { status: 400, body: { fehler: 'Bitte eine gültige http(s)-URL angeben.' } };
-      }
-      if (kind === 'STORAGE_FILE' && (!storageKey || storageKey.includes('..'))) {
-        return { status: 400, body: { fehler: 'Ungültiger storageKey für Datei-Anhang.' } };
-      }
-      if (kind === 'CORE_ATTACHMENT' && !coreAttachmentId) {
-        return { status: 400, body: { fehler: 'coreAttachmentId erforderlich.' } };
-      }
-
-      const attId = `att-${crypto.randomUUID()}`;
-      await ctx.db.query(
-        `INSERT INTO mod_attendance_event_attachments (
-           id, event_id, team_id, kind, title, url, core_attachment_id, storage_key, file_size_bytes, mime_type, created_by
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-        [
-          attId,
-          eventId,
-          teamId,
-          kind,
-          title,
-          kind === 'LINK' ? url : '',
-          coreAttachmentId,
-          storageKey,
-          fileSizeBytes,
-          mimeType,
-          userUuid,
-        ]
-      );
-
-      await safeSendNotification(ctx, {
-        eventType: 'event.attachment_added',
-        title: `Neuer Anhang zu "${ev.title}"`,
-        message: `${title} wurde am Termin hinterlegt.`,
-        linkPath: `/modules/attendance/overview?event=${encodeURIComponent(eventId)}`,
-        priority: 'info',
-        recipientUserUuids: ev.invitedUserUuids,
-        metadata: { eventId, attachmentId: attId, kind },
-      });
-
-      return {
-        status: 201,
-        body: {
-          attachment: {
-            id: attId,
-            eventId,
-            teamId,
-            kind,
-            title,
-            url: kind === 'LINK' ? url : '',
-            coreAttachmentId,
-            storageKey,
-            fileSizeBytes,
-            mimeType,
-            createdBy: userUuid,
-            createdAt: new Date().toISOString(),
-          } satisfies EventAttachment,
-        },
-      };
-    }
-
-    const attachmentDeleteMatch = /^\/events\/([^/]+)\/attachments\/([^/]+)$/.exec(path);
-    if (method === 'DELETE' && attachmentDeleteMatch) {
-      const eventId = decodeURIComponent(attachmentDeleteMatch[1]);
-      const attId = decodeURIComponent(attachmentDeleteMatch[2]);
-      const evRes = await ctx.db.query<Record<string, unknown>>(
-        `SELECT created_by FROM mod_attendance_events WHERE id = $1 AND team_id = $2`,
-        [eventId, teamId]
-      );
-      if (evRes.rows.length === 0) {
-        return { status: 404, body: { fehler: 'Termin nicht gefunden.' } };
-      }
-      if (!isStaffRole(role)) {
-        return {
-          status: 403,
-          body: { fehler: 'Nur Staff oder Team Admins dürfen Links und Anhänge entfernen.' },
-        };
-      }
-
-      const attRes = await ctx.db.query<Record<string, unknown>>(
-        `SELECT storage_key, file_size_bytes FROM mod_attendance_event_attachments
-         WHERE id = $1 AND event_id = $2 AND team_id = $3`,
-        [attId, eventId, teamId]
-      );
-      const storageKey = attRes.rows[0]?.storage_key ? String(attRes.rows[0].storage_key) : null;
-      const fileSizeBytes =
-        typeof attRes.rows[0]?.file_size_bytes === 'number'
-          ? (attRes.rows[0].file_size_bytes as number)
-          : undefined;
-      if (storageKey && ctx.storage && ctx.hasPermission('storage:team-rw')) {
-        try {
-          await ctx.storage.deleteObject(storageKey, fileSizeBytes);
-        } catch {
-          // Storage-Objekt ggf. bereits entfernt
-        }
-      }
-
-      await ctx.db.query(
-        `DELETE FROM mod_attendance_event_attachments WHERE id = $1 AND event_id = $2 AND team_id = $3`,
-        [attId, eventId, teamId]
-      );
-      return { status: 200, body: { ok: true } };
-    }
-
-    // 10. Live-Check-In (Staff-Tool Opt-In)
-    const checkinsMatch = /^\/events\/([^/]+)\/checkins$/.exec(path);
-    if (checkinsMatch) {
-      if (!isStaffRole(role)) {
-        return { status: 403, body: { fehler: 'Live-Check-In ist Staff und Team Admins vorbehalten.' } };
-      }
-      const settings = await getTeamSettings(ctx.db, teamId);
-      if (!settings.liveCheckinEnabled) {
-        return {
-          status: 403,
-          body: { fehler: 'Live-Check-In ist in den Team-Einstellungen deaktiviert.' },
-        };
-      }
-
-      const eventId = decodeURIComponent(checkinsMatch[1]);
-      if (method === 'GET') {
-        const res = await ctx.db.query<Record<string, unknown>>(
-          `SELECT * FROM mod_attendance_checkins WHERE event_id = $1 AND team_id = $2`,
-          [eventId, teamId]
-        );
-        return { status: 200, body: { checkins: res.rows.map(mapCheckInRow) } };
-      }
-
-      if (method === 'PUT') {
-        const targetUuid = String(body.userUuid ?? '').trim();
-        const actualStatus = body.actualStatus as CheckInStatus;
-        const note = String(body.note ?? '').trim().slice(0, 300);
-
-        if (!targetUuid || !VALID_CHECKIN_STATUSES.has(actualStatus)) {
-          return { status: 400, body: { fehler: 'Ungültige Check-In-Daten.' } };
-        }
-
-        const evRes = await ctx.db.query<Record<string, unknown>>(
-          `SELECT invited_user_uuids_json FROM mod_attendance_events WHERE id = $1 AND team_id = $2`,
-          [eventId, teamId]
-        );
-        if (evRes.rows.length === 0) {
-          return { status: 404, body: { fehler: 'Termin nicht gefunden.' } };
-        }
-        const invited = parseJsonArray<string>(evRes.rows[0].invited_user_uuids_json);
-        if (!invited.includes(targetUuid)) {
-          return { status: 403, body: { fehler: 'Mitglied ist zu diesem Termin nicht eingeladen.' } };
-        }
-
-        await ctx.db.query(
-          `INSERT INTO mod_attendance_checkins (event_id, team_id, user_uuid, actual_status, note, checked_by, checked_at)
-           VALUES ($1, $2, $3, $4, $5, $6, NOW())
-           ON CONFLICT (event_id, user_uuid) DO UPDATE SET
-             actual_status = EXCLUDED.actual_status,
-             note = EXCLUDED.note,
-             checked_by = EXCLUDED.checked_by,
-             checked_at = NOW()`,
-          [eventId, teamId, targetUuid, actualStatus, note, userUuid]
-        );
-
-        return {
-          status: 200,
-          body: {
-            checkin: {
-              eventId,
-              teamId,
-              userUuid: targetUuid,
-              actualStatus,
-              note,
-              checkedBy: userUuid,
-              checkedAt: new Date().toISOString(),
-            } satisfies AttendanceCheckIn,
-          },
-        };
-      }
-    }
-
-    // 11. Langzeitabwesenheiten
+    // 8. Langzeitabwesenheiten
     if (method === 'GET' && path === '/absences') {
       const res = isStaffRole(role)
         ? await ctx.db.query<Record<string, unknown>>(
-            `SELECT * FROM mod_attendance_absences WHERE team_id = $1 ORDER BY starts_on DESC`,
-            [teamId]
+            `SELECT * FROM mod_attendance_absences WHERE space_id = $1 OR team_id = $1 ORDER BY starts_on DESC`,
+            [spaceId]
           )
         : await ctx.db.query<Record<string, unknown>>(
-            `SELECT * FROM mod_attendance_absences WHERE team_id = $1 AND user_uuid = $2 ORDER BY starts_on DESC`,
-            [teamId, userUuid]
+            `SELECT * FROM mod_attendance_absences
+             WHERE (space_id = $1 OR team_id = $1) AND user_uuid = $2
+             ORDER BY starts_on DESC`,
+            [spaceId, userUuid]
           );
       return { status: 200, body: { absences: res.rows.map(mapAbsenceRow) } };
     }
 
     if (method === 'POST' && path === '/absences') {
-      const targetUserUuid =
-        isStaffRole(role) && typeof body.targetUserUuid === 'string' && body.targetUserUuid.trim()
-          ? body.targetUserUuid.trim()
-          : userUuid;
-      if (targetUserUuid !== userUuid && !isStaffRole(role)) {
-        return { status: 403, body: { fehler: 'Keine Berechtigung für fremde Abwesenheiten.' } };
-      }
-
+      const reasonType = String(body.reasonType ?? 'VACATION').toUpperCase() as AbsenceReasonType;
+      const reasonText = String(body.reasonText ?? '').trim().slice(0, 300);
       const startsOn = String(body.startsOn ?? '').trim();
       const endsOn = String(body.endsOn ?? '').trim();
-      const reasonType: AbsenceReasonType = VALID_ABSENCE_TYPES.has(
-        body.reasonType as AbsenceReasonType
-      )
-        ? (body.reasonType as AbsenceReasonType)
-        : 'VACATION';
-      const reasonText = String(body.reasonText ?? '').trim().slice(0, 300);
+      const targetUserUuid =
+        typeof body.targetUserUuid === 'string' && body.targetUserUuid.trim()
+          ? body.targetUserUuid.trim()
+          : userUuid;
 
-      if (!isValidIsoDateOnly(startsOn) || !isValidIsoDateOnly(endsOn) || endsOn < startsOn) {
+      if (targetUserUuid !== userUuid && !isStaffRole(role)) {
         return {
-          status: 400,
-          body: { fehler: 'Bitte gültigen Datumsbereich (JJJJ-MM-TT) angeben.' },
+          status: 403,
+          body: { fehler: 'Nur Staff darf Abwesenheiten für andere Personen anlegen.' },
         };
       }
+      if (!VALID_ABSENCE_TYPES.has(reasonType) || !isValidIsoDateOnly(startsOn) || !isValidIsoDateOnly(endsOn)) {
+        return {
+          status: 400,
+          body: { fehler: 'Gültiger Grund und Zeitraum (YYYY-MM-DD) erforderlich.' },
+        };
+      }
+      if (endsOn < startsOn) {
+        return { status: 400, body: { fehler: 'Enddatum darf nicht vor Startdatum liegen.' } };
+      }
 
+      const id = `abs-${crypto.randomUUID()}`;
       const absence: LongTermAbsence = {
-        id: `abs-${crypto.randomUUID()}`,
-        teamId,
+        id,
+        spaceId,
         userUuid: targetUserUuid,
         reasonType,
         reasonText,
@@ -2067,56 +1976,147 @@ export const backendPlugin: SidelineBackendPlugin = {
       };
 
       await ctx.db.query(
-        `INSERT INTO mod_attendance_absences (id, team_id, user_uuid, reason_type, reason_text, starts_on, ends_on)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-        [
-          absence.id,
-          teamId,
-          absence.userUuid,
-          absence.reasonType,
-          absence.reasonText,
-          absence.startsOn,
-          absence.endsOn,
-        ]
+        `INSERT INTO mod_attendance_absences (id, team_id, space_id, user_uuid, reason_type, reason_text, starts_on, ends_on)
+         VALUES ($1, $2, $2, $3, $4, $5, $6, $7)`,
+        [id, spaceId, targetUserUuid, reasonType, reasonText, startsOn, endsOn]
       );
 
-      const autoUpdatedEvents = await syncSingleAbsenceToUpcomingEvents(ctx.db, teamId, absence);
+      const autoUpdatedEvents = await syncSingleAbsenceToUpcomingEvents(ctx.db, spaceId, absence);
+      await safeEmitMetric(ctx, 'attendance.absence_created');
+
       return { status: 201, body: { absence, autoUpdatedEvents } };
     }
 
-    const absenceDeleteMatch = /^\/absences\/([^/]+)$/.exec(path);
-    if (method === 'DELETE' && absenceDeleteMatch) {
-      const absenceId = decodeURIComponent(absenceDeleteMatch[1]);
-      const existing = await ctx.db.query<Record<string, unknown>>(
-        `SELECT * FROM mod_attendance_absences WHERE id = $1 AND team_id = $2`,
-        [absenceId, teamId]
+    const absDeleteMatch = /^\/absences\/([^/]+)$/.exec(path);
+    if (method === 'DELETE' && absDeleteMatch) {
+      const absId = decodeURIComponent(absDeleteMatch[1]);
+      const existingRes = await ctx.db.query<Record<string, unknown>>(
+        `SELECT * FROM mod_attendance_absences WHERE id = $1 AND (space_id = $2 OR team_id = $2)`,
+        [absId, spaceId]
       );
-      if (existing.rows.length === 0) {
+      if (existingRes.rows.length === 0) {
         return { status: 404, body: { fehler: 'Abwesenheit nicht gefunden.' } };
       }
-      const ownerUuid = String(existing.rows[0].user_uuid);
-      if (ownerUuid !== userUuid && !isStaffRole(role)) {
-        return {
-          status: 403,
-          body: { fehler: 'Keine Berechtigung zum Löschen dieser Abwesenheit.' },
-        };
+      const existing = mapAbsenceRow(existingRes.rows[0]);
+      if (existing.userUuid !== userUuid && !isStaffRole(role)) {
+        return { status: 403, body: { fehler: 'Keine Berechtigung zum Löschen dieser Abwesenheit.' } };
       }
 
+      await ctx.db.query(`DELETE FROM mod_attendance_absences WHERE id = $1`, [absId]);
       await ctx.db.query(
         `DELETE FROM mod_attendance_responses
-         WHERE team_id = $1 AND absence_id = $2 AND source = 'LONG_TERM_ABSENCE' AND manual_override = FALSE`,
-        [teamId, absenceId]
+         WHERE absence_id = $1 AND source = 'LONG_TERM_ABSENCE' AND manual_override = FALSE`,
+        [absId]
       );
-      await ctx.db.query(`DELETE FROM mod_attendance_absences WHERE id = $1 AND team_id = $2`, [
-        absenceId,
-        teamId,
-      ]);
       return { status: 200, body: { ok: true } };
     }
 
-    // 12. Statistiken & CSV-Export
+    // 9. Gruppen & Saisons
+    if (method === 'GET' && path === '/groups') {
+      const groups = await getGroups(ctx.db, spaceId);
+      return { status: 200, body: { groups } };
+    }
+
+    if (method === 'POST' && path === '/groups') {
+      if (!isStaffRole(role)) {
+        return { status: 403, body: { fehler: 'Nur Staff oder Space Admins dürfen Gruppen verwalten.' } };
+      }
+      const label = String(body.label ?? '').trim().slice(0, 64);
+      const slug = sanitizeSlug(typeof body.slug === 'string' && body.slug.trim() ? body.slug : label);
+      if (!label || !slug) {
+        return { status: 400, body: { fehler: 'Gruppenname ist erforderlich.' } };
+      }
+      await ctx.db.query(
+        `INSERT INTO mod_attendance_groups (team_id, space_id, slug, label)
+         VALUES ($1, $1, $2, $3)
+         ON CONFLICT (team_id, slug) DO UPDATE SET label = EXCLUDED.label, space_id = EXCLUDED.space_id`,
+        [spaceId, slug, label]
+      );
+      return {
+        status: 201,
+        body: {
+          group: { spaceId, slug, label, createdAt: new Date().toISOString() } satisfies AttendanceGroup,
+        },
+      };
+    }
+
+    const groupDeleteMatch = /^\/groups\/([^/]+)$/.exec(path);
+    if (method === 'DELETE' && groupDeleteMatch) {
+      if (!isStaffRole(role)) {
+        return { status: 403, body: { fehler: 'Nur Staff oder Space Admins dürfen Gruppen löschen.' } };
+      }
+      const slug = decodeURIComponent(groupDeleteMatch[1]);
+      await ctx.db.query(
+        `DELETE FROM mod_attendance_groups WHERE (space_id = $1 OR team_id = $1) AND slug = $2`,
+        [spaceId, slug]
+      );
+      return { status: 200, body: { ok: true } };
+    }
+
+    if (method === 'GET' && path === '/seasons') {
+      const info = await ensureSpaceSeasons(ctx.db, spaceId, isReadOnly);
+      return { status: 200, body: info };
+    }
+
+    if (method === 'POST' && path === '/seasons') {
+      if (role !== 'SPACE_ADMIN') {
+        return { status: 403, body: { fehler: 'Nur Space Admins dürfen Saisons anlegen.' } };
+      }
+      const rawLabel = String(body.label ?? body.seasonKey ?? '').trim().slice(0, 48);
+      const seasonKey = sanitizeSlug(
+        typeof body.seasonKey === 'string' && body.seasonKey.trim() ? body.seasonKey : rawLabel
+      );
+      if (!rawLabel || !seasonKey) {
+        return { status: 400, body: { fehler: 'Saisonname ist erforderlich.' } };
+      }
+      const setActive = Boolean(body.setActive);
+      if (setActive) {
+        await ctx.db.query(
+          `UPDATE mod_attendance_seasons SET is_active = FALSE WHERE space_id = $1 OR team_id = $1`,
+          [spaceId]
+        );
+      }
+      await ctx.db.query(
+        `INSERT INTO mod_attendance_seasons (team_id, space_id, season_key, label, is_active)
+         VALUES ($1, $1, $2, $3, $4)
+         ON CONFLICT (team_id, season_key) DO UPDATE SET
+           space_id = EXCLUDED.space_id,
+           label = EXCLUDED.label,
+           is_active = CASE WHEN EXCLUDED.is_active THEN TRUE ELSE mod_attendance_seasons.is_active END`,
+        [spaceId, seasonKey, rawLabel, setActive]
+      );
+      const info = await ensureSpaceSeasons(ctx.db, spaceId, isReadOnly);
+      return { status: 201, body: info };
+    }
+
+    const seasonActivateMatch = /^\/seasons\/([^/]+)\/activate$/.exec(path);
+    if (method === 'PUT' && seasonActivateMatch) {
+      if (role !== 'SPACE_ADMIN') {
+        return { status: 403, body: { fehler: 'Nur Space Admins dürfen die aktive Saison wechseln.' } };
+      }
+      const seasonKey = decodeURIComponent(seasonActivateMatch[1]);
+      const exists = await ctx.db.query<Record<string, unknown>>(
+        `SELECT season_key FROM mod_attendance_seasons WHERE (space_id = $1 OR team_id = $1) AND season_key = $2`,
+        [spaceId, seasonKey]
+      );
+      if (exists.rows.length === 0) {
+        return { status: 404, body: { fehler: 'Saison nicht gefunden.' } };
+      }
+      await ctx.db.query(
+        `UPDATE mod_attendance_seasons SET is_active = FALSE WHERE space_id = $1 OR team_id = $1`,
+        [spaceId]
+      );
+      await ctx.db.query(
+        `UPDATE mod_attendance_seasons SET is_active = TRUE WHERE (space_id = $1 OR team_id = $1) AND season_key = $2`,
+        [spaceId, seasonKey]
+      );
+      const info = await ensureSpaceSeasons(ctx.db, spaceId, isReadOnly);
+      return { status: 200, body: info };
+    }
+
+    // 10. Statistiken & CSV-Export
     if (method === 'GET' && (path === '/stats' || path === '/stats/export')) {
-      const seasonsInfo = await ensureTeamSeasons(ctx.db, teamId, isReadOnly);
+      const seasonsInfo = await ensureSpaceSeasons(ctx.db, spaceId, isReadOnly);
       const season =
         typeof req.query.season === 'string' && req.query.season.trim()
           ? req.query.season.trim()
@@ -2126,22 +2126,24 @@ export const backendPlugin: SidelineBackendPlugin = {
 
       const [eventsRes, responsesRes, checkinsRes, roster] = await Promise.all([
         ctx.db.query<Record<string, unknown>>(
-          `SELECT * FROM mod_attendance_events WHERE team_id = $1 AND ($2 = 'ALL' OR season = $2)`,
-          [teamId, season]
+          `SELECT * FROM mod_attendance_event_links
+           WHERE space_id = $1 AND ($2 = 'ALL' OR season = $2)
+           ORDER BY starts_at ASC`,
+          [spaceId, season]
         ),
         ctx.db.query<Record<string, unknown>>(
-          `SELECT * FROM mod_attendance_responses WHERE team_id = $1`,
-          [teamId]
+          `SELECT * FROM mod_attendance_responses WHERE space_id = $1 OR team_id = $1`,
+          [spaceId]
         ),
         ctx.db.query<Record<string, unknown>>(
-          `SELECT * FROM mod_attendance_checkins WHERE team_id = $1`,
-          [teamId]
+          `SELECT * FROM mod_attendance_checkins WHERE space_id = $1 OR team_id = $1`,
+          [spaceId]
         ),
-        getRoster(ctx.db, teamId),
+        getRoster(ctx.db, spaceId),
       ]);
 
       const report = calculateStatsReport({
-        events: eventsRes.rows.map(mapEventRow),
+        events: eventsRes.rows.map(mapEventLinkRow),
         responses: responsesRes.rows.map(mapResponseRow),
         checkins: checkinsRes.rows.map(mapCheckInRow),
         roster,
@@ -2149,42 +2151,41 @@ export const backendPlugin: SidelineBackendPlugin = {
         toIso,
       });
 
-      const scopedPlayers = isStaffRole(role)
-        ? report.players
-        : report.players.filter((p) => p.userUuid === userUuid);
+      if (!isStaffRole(role)) {
+        const settings = await getSpaceSettings(ctx.db, spaceId);
+        if (settings.responseVisibility === 'STAFF_ONLY') {
+          report.players = report.players.filter((p) => p.userUuid === userUuid);
+        }
+      }
 
       if (path === '/stats/export') {
         if (!isStaffRole(role)) {
-          return { status: 403, body: { fehler: 'CSV-Export ist Staff und Team Admins vorbehalten.' } };
+          return { status: 403, body: { fehler: 'Nur Staff oder Space Admins dürfen CSV exportieren.' } };
         }
         return {
           status: 200,
           body: {
-            filename: `attendance-stats-${teamId}-${season}.csv`,
-            csv: buildStatsCsv(scopedPlayers),
+            filename: `attendance-stats-${season}.csv`,
+            csv: buildStatsCsv(report.players),
           },
         };
       }
 
-      return {
-        status: 200,
-        body: {
-          ...report,
-          players: scopedPlayers,
-        },
-      };
+      return { status: 200, body: report };
     }
 
-    // 13. Team-Einstellungen speichern
+    // 11. Space-Einstellungen speichern (SPACE_ADMIN)
     if (method === 'PUT' && path === '/settings') {
-      if (role !== 'TEAM_ADMIN') {
-        return { status: 403, body: { fehler: 'Nur Team Admins dürfen Team-Einstellungen ändern.' } };
+      if (role !== 'SPACE_ADMIN') {
+        return {
+          status: 403,
+          body: { fehler: 'Nur Space Admins dürfen die Space-Einstellungen ändern.' },
+        };
       }
-
       const nonInvitedVisibility: NonInvitedVisibility =
         body.nonInvitedVisibility === 'HIDDEN' ? 'HIDDEN' : 'TRANSPARENT';
       const responseVisibility: ResponseVisibility =
-        body.responseVisibility === 'STAFF_ONLY' ? 'STAFF_ONLY' : 'TEAM';
+        body.responseVisibility === 'STAFF_ONLY' ? 'STAFF_ONLY' : 'SPACE';
       const defaultCutoffMinutes =
         typeof body.defaultCutoffMinutes === 'number' &&
         Number.isFinite(body.defaultCutoffMinutes) &&
@@ -2201,10 +2202,11 @@ export const backendPlugin: SidelineBackendPlugin = {
 
       await ctx.db.query(
         `INSERT INTO mod_attendance_team_settings (
-           team_id, non_invited_visibility, response_visibility, default_cutoff_minutes,
-           live_checkin_enabled, reminder_hours_before, updated_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, NOW())
+           team_id, space_id, non_invited_visibility, response_visibility,
+           default_cutoff_minutes, live_checkin_enabled, reminder_hours_before, updated_at
+         ) VALUES ($1, $1, $2, $3, $4, $5, $6, NOW())
          ON CONFLICT (team_id) DO UPDATE SET
+           space_id = EXCLUDED.space_id,
            non_invited_visibility = EXCLUDED.non_invited_visibility,
            response_visibility = EXCLUDED.response_visibility,
            default_cutoff_minutes = EXCLUDED.default_cutoff_minutes,
@@ -2212,7 +2214,7 @@ export const backendPlugin: SidelineBackendPlugin = {
            reminder_hours_before = EXCLUDED.reminder_hours_before,
            updated_at = NOW()`,
         [
-          teamId,
+          spaceId,
           nonInvitedVisibility,
           responseVisibility,
           defaultCutoffMinutes,
@@ -2225,28 +2227,31 @@ export const backendPlugin: SidelineBackendPlugin = {
         status: 200,
         body: {
           settings: {
-            teamId,
+            spaceId,
             nonInvitedVisibility,
             responseVisibility,
             defaultCutoffMinutes,
             liveCheckinEnabled,
             reminderHoursBefore,
             updatedAt: new Date().toISOString(),
-          } satisfies TeamAttendanceSettings,
+          } satisfies SpaceAttendanceSettings,
         },
       };
     }
 
-    // 14. Vorbereiteter Cron- / Notification-Dispatch-Endpunkt
+    // 12. Fällige Erinnerungen anstoßen
     if (method === 'POST' && path === '/reminders/dispatch') {
       if (!isStaffRole(role)) {
-        return { status: 403, body: { fehler: 'Nur Staff oder Team Admins dürfen Erinnerungen auslösen.' } };
+        return {
+          status: 403,
+          body: { fehler: 'Nur Staff oder Space Admins dürfen Erinnerungen auslösen.' },
+        };
       }
-      const result = await dispatchDueReminders(ctx, new Date(), teamId);
+      const result = await dispatchDueReminders(ctx, new Date(), spaceId);
       return { status: 200, body: result };
     }
 
-    return { status: 404, body: { fehler: `Unbekannte Attendance-Route: ${method} ${path}` } };
+    return { status: 404, body: { fehler: `Route nicht gefunden: ${method} ${path}` } };
   },
 };
 

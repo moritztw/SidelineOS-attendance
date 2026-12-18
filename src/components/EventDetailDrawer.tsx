@@ -4,15 +4,22 @@ import {
   ArrowLeft,
   Calendar,
   Check,
-  Edit3,
+  ExternalLink,
   Link2,
   Lock,
   MapPin,
+  Save,
   Search,
-  Trash2,
+  Settings2,
 } from 'lucide-react';
-import type { TeamRolle } from '@sidelineos/plugin-sdk';
-import { buildTabBaseUrl, isModifiedLinkClick } from '../services/routing.ts';
+import type { SpaceRolle } from '@sidelineos/plugin-sdk';
+import type { ApiFetchFn } from '../api/attendanceApi.ts';
+import {
+  buildCalendarEventUrl,
+  buildTabBaseUrl,
+  isModifiedLinkClick,
+} from '../services/routing.ts';
+import { buildEventPdfmeInputs } from '../services/stats.ts';
 import {
   collectAvailableGroups,
   collectAvailablePositions,
@@ -22,11 +29,11 @@ import {
   isStaffRole,
   type AttendanceGroup,
   type AttendanceStatus,
-  type CoreAttachmentBridgeAdapter,
   type EventDetailView,
+  type EventTargetCriteria,
   type RosterMember,
 } from '../types.ts';
-import { AttachmentAdapterPanel } from './AttachmentAdapterPanel.tsx';
+import { PdfmeExportMenu } from './PdfmeExportMenu.tsx';
 import {
   CategoryIconBadge,
   STATUS_META,
@@ -38,34 +45,41 @@ import {
 } from './StatusControls.tsx';
 
 export function EventDetailDrawer({
+  spaceId,
+  spaceName,
   detail,
   loading,
   loadError,
-  teamRolle,
+  spaceRolle,
   isReadOnly = false,
+  calendarAvailable = true,
   roster,
   groups,
-  userGroups,
-  attachmentAdapter,
+  userTags,
   backHref,
   locale = 'de',
+  apiFetch,
+  navigateToUri,
   onBack,
   onSubmitRsvp,
-  onEditEvent,
-  onDeleteEvent,
+  onUpdateRules,
   onReloadDetail,
 }: {
+  spaceId: string;
+  spaceName: string;
   detail: EventDetailView | null;
   loading: boolean;
   loadError?: string | null;
-  teamRolle: TeamRolle;
+  spaceRolle: SpaceRolle;
   isReadOnly?: boolean;
+  calendarAvailable?: boolean;
   roster: RosterMember[];
   groups: AttendanceGroup[];
-  userGroups: string[];
-  attachmentAdapter: CoreAttachmentBridgeAdapter;
+  userTags: string[];
   backHref?: string;
   locale?: string;
+  apiFetch?: ApiFetchFn;
+  navigateToUri?: (uriOrPath: string) => void;
   onBack: () => void;
   onSubmitRsvp: (
     eventId: string,
@@ -73,16 +87,24 @@ export function EventDetailDrawer({
     comment: string,
     targetUserUuid?: string
   ) => Promise<void>;
-  onEditEvent: (detail: EventDetailView) => void;
-  onDeleteEvent: (eventId: string, scope: 'single' | 'series') => Promise<void>;
+  onUpdateRules: (
+    eventId: string,
+    payload: Partial<EventTargetCriteria> & { cutoffMinutesOverride?: number | null }
+  ) => Promise<void>;
   onReloadDetail: () => void;
 }) {
   const isEn = locale.startsWith('en');
-  const isStaff = isStaffRole(teamRolle);
+  const isStaff = isStaffRole(spaceRolle);
   const [comment, setComment] = useState(detail?.event.myResponse?.comment ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+
+  const [showRules, setShowRules] = useState(false);
+  const [rulesTargetAll, setRulesTargetAll] = useState(true);
+  const [rulesGroups, setRulesGroups] = useState<string[]>([]);
+  const [rulesCutoff, setRulesCutoff] = useState('');
+  const [rulesSaving, setRulesSaving] = useState(false);
 
   const [groupFilter, setGroupFilter] = useState<string>('ALL');
   const [positionFilter, setPositionFilter] = useState<string>('ALL');
@@ -91,12 +113,19 @@ export function EventDetailDrawer({
 
   useEffect(() => {
     setComment(detail?.event.myResponse?.comment ?? '');
+    setRulesTargetAll(detail?.event.targetAll ?? true);
+    setRulesGroups(detail?.event.targetGroups ?? []);
+    setRulesCutoff(
+      detail && detail.event.cutoffMinutesOverride !== null
+        ? String(detail.event.cutoffMinutesOverride)
+        : ''
+    );
     setError(null);
-  }, [detail?.event.id, detail?.event.myResponse?.comment]);
+  }, [detail]);
 
   const availableGroups = useMemo(
-    () => collectAvailableGroups(roster, groups, userGroups),
-    [roster, groups, userGroups]
+    () => collectAvailableGroups(roster, groups, userTags),
+    [roster, groups, userTags]
   );
   const availablePositions = useMemo(() => collectAvailablePositions(roster), [roster]);
 
@@ -110,7 +139,7 @@ export function EventDetailDrawer({
     });
   }, [detail, groupFilter, positionFilter, statusFilter, searchQuery]);
 
-  const resolvedBackHref = backHref ?? buildTabBaseUrl();
+  const resolvedBackHref = backHref ?? buildTabBaseUrl({ spaceId });
 
   function handleBackClick(e: React.MouseEvent<HTMLAnchorElement>) {
     if (isModifiedLinkClick(e)) return;
@@ -126,6 +155,15 @@ export function EventDetailDrawer({
       window.setTimeout(() => setCopiedLink(false), 2000);
     } catch {
       // Clipboard API ggf. in Sandbox nicht verfügbar
+    }
+  }
+
+  function openCalendarEvent(eventId: string) {
+    const url = buildCalendarEventUrl(spaceId, eventId);
+    if (navigateToUri) {
+      navigateToUri(url);
+    } else if (typeof window !== 'undefined') {
+      window.location.assign(url);
     }
   }
 
@@ -152,8 +190,6 @@ export function EventDetailDrawer({
   }
 
   const ev = detail.event;
-  // Strikt nur Staff und Team-Admins dürfen Links und Anhänge hinzufügen/entfernen
-  const canManageAttachments = isStaff && !isReadOnly;
   const canRespond = ev.canRespond && !isReadOnly;
 
   async function handleRsvp(status: AttendanceStatus, targetUserUuid?: string) {
@@ -170,11 +206,37 @@ export function EventDetailDrawer({
     }
   }
 
+  async function handleSaveRules(e: React.FormEvent) {
+    e.preventDefault();
+    if (!isStaff || isReadOnly) return;
+    setRulesSaving(true);
+    setError(null);
+    try {
+      const parsedCutoff = rulesCutoff.trim() === '' ? null : Math.max(0, Number(rulesCutoff));
+      await onUpdateRules(ev.id, {
+        targetAll: rulesTargetAll,
+        targetGroups: rulesTargetAll ? [] : rulesGroups,
+        cutoffMinutesOverride:
+          parsedCutoff !== null && Number.isFinite(parsedCutoff) ? parsedCutoff : null,
+      });
+      setShowRules(false);
+      onReloadDetail();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Regeln konnten nicht gespeichert werden.');
+    } finally {
+      setRulesSaving(false);
+    }
+  }
+
+  function toggleRuleGroup(label: string) {
+    setRulesGroups((prev) =>
+      prev.includes(label) ? prev.filter((item) => item !== label) : [...prev, label]
+    );
+  }
+
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-      {/* Linke Spalte (~42%): Termin-Kopf + Deine Rückmeldung */}
       <div className="lg:col-span-5 space-y-5">
-        {/* Karte 1: Termin-Informationen */}
         <section className="rounded-xl border border-sl-border bg-sl-surface p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <a
@@ -208,34 +270,26 @@ export function EventDetailDrawer({
                 </span>
               </button>
 
+              {calendarAvailable && (
+                <button
+                  type="button"
+                  onClick={() => openCalendarEvent(ev.id)}
+                  className="px-2.5 py-1.5 rounded-lg border border-sl-border-strong hover:bg-sl-elevated text-xs font-medium text-sl-primary hover:text-sl-heading inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>{isEn ? 'Calendar' : 'Im Kalender'}</span>
+                </button>
+              )}
+
               {isStaff && !isReadOnly && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => onEditEvent(detail)}
-                    className="px-2.5 py-1.5 rounded-lg border border-sl-border-strong hover:bg-sl-elevated text-xs font-medium text-sl-primary hover:text-sl-heading inline-flex items-center gap-1.5 whitespace-nowrap"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                    <span>{isEn ? 'Edit' : 'Bearbeiten'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteEvent(ev.id, 'single')}
-                    className="px-2.5 py-1.5 rounded-lg border border-sl-danger/50 hover:bg-sl-danger/15 text-xs font-medium text-sl-danger-text inline-flex items-center gap-1.5 whitespace-nowrap"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>{isEn ? 'Delete' : 'Löschen'}</span>
-                  </button>
-                  {ev.seriesId && (
-                    <button
-                      type="button"
-                      onClick={() => onDeleteEvent(ev.id, 'series')}
-                      className="px-2.5 py-1.5 rounded-lg border border-sl-danger/50 hover:bg-sl-danger/15 text-xs font-medium text-sl-danger-text whitespace-nowrap"
-                    >
-                      {isEn ? 'Delete series' : 'Serie löschen'}
-                    </button>
-                  )}
-                </>
+                <button
+                  type="button"
+                  onClick={() => setShowRules((prev) => !prev)}
+                  className="px-2.5 py-1.5 rounded-lg border border-sl-border-strong hover:bg-sl-elevated text-xs font-medium text-sl-primary hover:text-sl-heading inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Settings2 className="w-3.5 h-3.5" />
+                  <span>{isEn ? 'Rules' : 'Regeln'}</span>
+                </button>
               )}
             </div>
           </div>
@@ -283,9 +337,90 @@ export function EventDetailDrawer({
               </p>
             )}
           </header>
+
+          {showRules && isStaff && !isReadOnly && (
+            <form
+              onSubmit={handleSaveRules}
+              className="rounded-lg border border-sl-border bg-sl-canvas p-4 space-y-3"
+            >
+              <div className="text-xs font-semibold text-sl-heading">
+                {isEn ? 'Attendance Rules for this Event' : 'Anwesenheits-Regeln für diesen Termin'}
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-sl-primary cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={rulesTargetAll}
+                  onChange={(e) => setRulesTargetAll(e.target.checked)}
+                />
+                <span>{isEn ? 'Invite entire space' : 'Gesamten Space einladen'}</span>
+              </label>
+
+              {!rulesTargetAll && availableGroups.length > 0 && (
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-medium text-sl-muted">
+                    {isEn ? 'Target Groups / Tags' : 'Zielgruppen / Tags'}
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {availableGroups.map((grp) => {
+                      const active = rulesGroups.includes(grp.label);
+                      return (
+                        <button
+                          key={grp.key}
+                          type="button"
+                          onClick={() => toggleRuleGroup(grp.label)}
+                          className={`px-2.5 py-1 rounded-md text-xs border transition-colors ${
+                            active
+                              ? 'border-sl-accent bg-sl-accent/15 text-sl-accent font-medium'
+                              : 'border-sl-border bg-sl-surface text-sl-muted hover:text-sl-heading'
+                          }`}
+                        >
+                          {grp.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <label className="block space-y-1 text-xs text-sl-muted">
+                <span>
+                  {isEn
+                    ? 'Cutoff override in minutes (empty = Space default)'
+                    : 'Abweichende Frist in Minuten (leer = Space-Standard)'}
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  max={43200}
+                  value={rulesCutoff}
+                  onChange={(e) => setRulesCutoff(e.target.value)}
+                  placeholder={String(ev.effectiveCutoffMinutes)}
+                  className="w-full px-3 py-1.5 text-xs font-mono tabular-nums rounded-lg border border-sl-border bg-sl-surface text-sl-heading"
+                />
+              </label>
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowRules(false)}
+                  className="px-3 py-1.5 rounded-lg border border-sl-border text-xs text-sl-muted hover:text-sl-heading"
+                >
+                  {isEn ? 'Cancel' : 'Abbrechen'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={rulesSaving}
+                  className="px-3 py-1.5 rounded-lg bg-sl-accent hover:bg-sl-accent-hover text-xs font-semibold text-sl-accent-contrast inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{isEn ? 'Save Rules' : 'Regeln speichern'}</span>
+                </button>
+              </div>
+            </form>
+          )}
         </section>
 
-        {/* Karte 2: Deine Rückmeldung */}
         <section className="rounded-xl border border-sl-border bg-sl-surface p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-base font-semibold text-sl-heading">
@@ -344,8 +479,8 @@ export function EventDetailDrawer({
               {isReadOnly ? (
                 <p className="text-xs text-sl-muted">
                   {isEn
-                    ? 'Archived team: responses are read-only.'
-                    : 'Archiviertes Team: Rückmeldungen sind schreibgeschützt.'}
+                    ? 'Read-only space: responses cannot be modified right now.'
+                    : 'Nur-Lese-Modus: Rückmeldungen können aktuell nicht geändert werden.'}
                 </p>
               ) : !canRespond && ev.isCutoffLockedForPlayers ? (
                 <p className="text-xs text-sl-warning-text">
@@ -361,26 +496,43 @@ export function EventDetailDrawer({
         </section>
       </div>
 
-      {/* Rechte Spalte (~58%): Eingeladene Teilnehmer + Anhänge & Links */}
       <div className="lg:col-span-7 space-y-5 min-w-0">
-        {/* Karte 1: Eingeladene Teilnehmer */}
         <section className="rounded-xl border border-sl-border bg-sl-surface p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-base font-semibold text-sl-heading">
-              {isEn ? 'Invited Roster' : 'Eingeladene Teilnehmer'} ({detail.participants.length})
-            </h3>
-            <div className="text-xs font-mono tabular-nums text-sl-muted">
-              {ev.counts.present} {isEn ? 'Present' : 'Anwesend'} · {ev.counts.inactive}{' '}
-              {isEn ? 'Inactive' : 'Inaktiv'} · {ev.counts.absent}{' '}
-              {isEn ? 'Absent' : 'Abwesend'} · {ev.counts.unanswered} {isEn ? 'Open' : 'Offen'}
+            <div>
+              <h3 className="text-base font-semibold text-sl-heading">
+                {isEn ? 'Invited Roster' : 'Eingeladene Teilnehmer'} ({detail.participants.length})
+              </h3>
+              <div className="text-xs font-mono tabular-nums text-sl-muted">
+                {ev.counts.present} {isEn ? 'Present' : 'Anwesend'} · {ev.counts.inactive}{' '}
+                {isEn ? 'Inactive' : 'Inaktiv'} · {ev.counts.absent}{' '}
+                {isEn ? 'Absent' : 'Abwesend'} · {ev.counts.unanswered} {isEn ? 'Open' : 'Offen'}
+              </div>
             </div>
+
+            <PdfmeExportMenu
+              activeScopeType="space"
+              spaceId={spaceId}
+              fileName={`anwesenheit-${ev.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
+              buildInputs={() =>
+                buildEventPdfmeInputs({
+                  detail,
+                  spaceName,
+                  locale,
+                })
+              }
+              locale={locale}
+              label={isEn ? 'Export Attendance Sheet' : 'Teilnehmerliste als PDF'}
+              apiFetch={apiFetch}
+              navigateToUri={navigateToUri}
+            />
           </div>
 
           {detail.responsesHiddenForRole ? (
             <p className="text-xs text-sl-muted py-2">
               {isEn
                 ? 'Individual member responses and comments are visible to staff only.'
-                : 'Einzelne Rückmeldungen und Abmeldegründe anderer Mitglieder sind gemäß Team-Einstellung nur für Staff & Admins einsehbar.'}
+                : 'Einzelne Rückmeldungen und Abmeldegründe anderer Mitglieder sind gemäß Space-Einstellung nur für Staff & Space-Admins einsehbar.'}
             </p>
           ) : (
             <>
@@ -401,7 +553,7 @@ export function EventDetailDrawer({
                   onChange={(e) => setGroupFilter(e.target.value)}
                   className="min-h-[38px] px-3 py-2 text-xs rounded-lg border border-sl-border bg-sl-canvas text-sl-heading"
                 >
-                  <option value="ALL">{isEn ? 'All Groups' : 'Alle Gruppen'}</option>
+                  <option value="ALL">{isEn ? 'All Tags / Groups' : 'Alle Gruppen / Tags'}</option>
                   {availableGroups.map((g) => (
                     <option key={g.key} value={g.label}>
                       {g.label}
@@ -451,7 +603,7 @@ export function EventDetailDrawer({
                           {isEn ? 'Member' : 'Teilnehmer'}
                         </th>
                         <th className="py-2.5 px-3 font-medium">
-                          {isEn ? 'Groups · Pos' : 'Gruppen · Pos'}
+                          {isEn ? 'Tags · Pos' : 'Tags · Pos'}
                         </th>
                         <th className="py-2.5 px-3 font-medium">Status</th>
                         <th className="py-2.5 px-3 font-medium">
@@ -467,7 +619,7 @@ export function EventDetailDrawer({
                     <tbody className="divide-y divide-sl-border">
                       {filteredParticipants.map(({ member, response }) => {
                         const meta = response ? STATUS_META[response.status] : null;
-                        const groupLabel = member.groups.length > 0 ? member.groups.join(', ') : '—';
+                        const tagLabel = member.tags.length > 0 ? member.tags.join(', ') : '—';
                         return (
                           <tr key={member.userUuid} className="hover:bg-sl-elevated/40">
                             <td className="py-3 px-3.5 font-semibold text-sl-heading whitespace-nowrap">
@@ -479,19 +631,19 @@ export function EventDetailDrawer({
                               {member.vollerName}
                             </td>
                             <td className="py-3 px-3 text-sl-muted whitespace-nowrap">
-                              {groupLabel}
+                              {tagLabel}
                               {member.position ? ` · ${member.position}` : ''}
                             </td>
                             <td className="py-3 px-3 whitespace-nowrap">
                               {meta ? (
                                 <span
-                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-medium ${meta.badgeClass}`}
+                                  className={`inline-flex items-center gap-1 font-medium ${meta.textClass}`}
                                 >
-                                  <meta.Icon className="w-3 h-3" />
+                                  <meta.Icon className="w-3.5 h-3.5" />
                                   {isEn ? meta.labelEn : meta.labelDe}
                                 </span>
                               ) : (
-                                <span className="inline-flex items-center px-2 py-0.5 rounded-md font-medium bg-sl-warning-text/15 text-sl-warning-text border border-sl-warning-text/30">
+                                <span className="font-medium text-sl-warning-text">
                                   {isEn ? 'Open' : 'Offen'}
                                 </span>
                               )}
@@ -529,17 +681,6 @@ export function EventDetailDrawer({
             </>
           )}
         </section>
-
-        {/* Karte 2: Anhänge & Links */}
-        <AttachmentAdapterPanel
-          eventId={ev.id}
-          attachments={detail.attachments}
-          canManage={canManageAttachments}
-          isReadOnly={isReadOnly}
-          adapter={attachmentAdapter}
-          locale={locale}
-          onChanged={onReloadDetail}
-        />
       </div>
     </div>
   );

@@ -94,6 +94,16 @@ async function packPlugin() {
     // Optionale Migrationen nicht vorhanden
   }
 
+  const licensePath = path.join(ROOT_DIR, 'LICENSE');
+  try {
+    const stat = await fs.stat(licensePath);
+    if (stat.isFile()) {
+      dateien['LICENSE'] = await fs.readFile(licensePath);
+    }
+  } catch {
+    // Optionale LICENSE-Datei nicht vorhanden
+  }
+
   const tarGzBuffer = erzeugeTarGzBuffer(dateien);
   const sha256 = crypto.createHash('sha256').update(tarGzBuffer).digest('hex');
 

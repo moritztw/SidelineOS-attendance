@@ -1,334 +1,259 @@
-import { useEffect, useState } from 'react';
-import { Calendar, CheckSquare, ChevronRight, Clock, Paperclip } from 'lucide-react';
-import type { AttendanceStatus, EventSummaryView } from '../types.ts';
+import { useCallback, useEffect, useState } from 'react';
+import type { PluginHomeWidgetProps } from '@sidelineos/plugin-sdk';
+import { Check, CheckCircle2, ChevronRight, HelpCircle, X } from 'lucide-react';
+import {
+  fetchBootstrap,
+  fetchPersonalOverview,
+  submitRsvp,
+  syncCalendarSnapshotsInSpace,
+  syncCalendarSnapshotsInUserScope,
+} from '../api/attendanceApi.ts';
+import { fetchCalendarEvents } from '../api/calendarApi.ts';
+import { buildCalendarEventUrl } from '../services/routing.ts';
+import type { AttendanceStatus } from '../types.ts';
 import {
   CategoryIconBadge,
-  STATUS_META,
-  StatusSegmentedPicker,
-  formatCategoryLabel,
-  formatDeadlineLabel,
-  formatEventDateRange,
-  formatTargetSummary,
+  formatEventDateOnly,
+  formatEventTimeRange,
 } from './StatusControls.tsx';
 
-/**
- * Eigenständiges Spieler-Dashboard-Widget (für künftige Core-Hub-Widget-Slots vorbereitet).
- */
-export function PlayerNextEventWidget({
-  event,
-  locale = 'de',
-  busy,
-  onSubmitRsvp,
-  onOpenDetail,
-}: {
-  event: EventSummaryView | null;
-  locale?: string;
-  busy: boolean;
-  onSubmitRsvp: (eventId: string, status: AttendanceStatus, comment: string) => Promise<void>;
-  onOpenDetail: (eventId: string) => void;
-}) {
-  const isEn = locale.startsWith('en');
-  const [comment, setComment] = useState(event?.myResponse?.comment ?? '');
-  const [feedback, setFeedback] = useState<string | null>(null);
-
-  useEffect(() => {
-    setComment(event?.myResponse?.comment ?? '');
-    setFeedback(null);
-  }, [event?.id, event?.myResponse?.comment]);
-
-  if (!event) {
-    return (
-      <div className="sl-attendance-scope">
-        <section className="rounded-xl border border-sl-border bg-sl-surface p-5 space-y-2">
-          <div className="flex items-center gap-2 text-sl-muted text-xs">
-            <Calendar className="w-4 h-4" />
-            <span>{isEn ? 'Next invited event' : 'Nächster eingeladener Termin'}</span>
-          </div>
-          <p className="text-sm font-medium text-sl-heading">
-            {isEn ? 'No upcoming invitations' : 'Aktuell stehen keine eingeladenen Termine an'}
-          </p>
-          <p className="text-xs text-sl-muted">
-            {isEn
-              ? 'New practices and positional meetings will appear here automatically.'
-              : 'Sobald Coaches neue Trainings oder Meetings anlegen, kannst du hier direkt zusagen.'}
-          </p>
-        </section>
-      </div>
-    );
-  }
-
-  async function handleSelect(status: AttendanceStatus) {
-    setFeedback(null);
-    try {
-      await onSubmitRsvp(event!.id, status, comment);
-      setFeedback(isEn ? 'Saved' : 'Gespeichert');
-    } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Fehler');
-    }
-  }
-
-  const currentStatus = event.myResponse?.status ?? null;
-  const currentMeta = currentStatus ? STATUS_META[currentStatus] : null;
-
-  return (
-    <div className="sl-attendance-scope">
-      <section className="rounded-xl border border-sl-border bg-sl-surface p-5 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-start gap-3.5 min-w-0">
-            <CategoryIconBadge category={event.category} size="md" />
-            <div className="space-y-1 min-w-0">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-sl-muted">
-                <span>{isEn ? 'Next Event' : 'Nächster Termin'}</span>
-                <span aria-hidden="true">·</span>
-                <span>{formatCategoryLabel(event.category, locale)}</span>
-                {event.location && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>{event.location}</span>
-                  </>
-                )}
-              </div>
-              <h2 className="text-lg font-bold text-sl-heading truncate">{event.title}</h2>
-              <p className="text-xs font-mono tabular-nums text-sl-primary">
-                {formatEventDateRange(event.startsAt, event.endsAt, locale)}
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => onOpenDetail(event.id)}
-            className="px-3 py-1.5 rounded-lg border border-sl-border bg-sl-canvas hover:border-sl-border-strong text-xs font-medium text-sl-primary hover:text-sl-heading inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-          >
-            <span>{isEn ? 'Details' : 'Details'}</span>
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-sl-muted">
-          <span>{formatTargetSummary(event, locale)}</span>
-          <span aria-hidden="true">·</span>
-          <span className="inline-flex items-center gap-1 font-mono tabular-nums text-sl-warning-text">
-            <Clock className="w-3.5 h-3.5" />
-            {isEn ? 'Deadline' : 'Frist'}: {formatDeadlineLabel(event.cutoffDeadlineAt, locale)}
-          </span>
-          {event.attachmentCount > 0 && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="inline-flex items-center gap-1 text-sl-primary font-mono tabular-nums">
-                <Paperclip className="w-3 h-3" />
-                {event.attachmentCount} {isEn ? 'Attachments' : 'Anhänge'}
-              </span>
-            </>
-          )}
-        </div>
-
-        <div className="space-y-3 pt-3 border-t border-sl-border">
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="text-sl-muted">
-              {isEn ? 'Your response' : 'Deine Rückmeldung'}
-              {event.myResponse?.source === 'LONG_TERM_ABSENCE' && !event.myResponse.manualOverride
-                ? isEn
-                  ? ' · Auto-set via absence'
-                  : ' · Automatisch durch Abwesenheit'
-                : ''}
-            </span>
-            {currentMeta && (
-              <span className={`font-medium ${currentMeta.textClass}`}>
-                {isEn ? currentMeta.labelEn : currentMeta.labelDe}
-              </span>
-            )}
-          </div>
-
-          <StatusSegmentedPicker
-            value={currentStatus}
-            disabled={!event.canRespond}
-            busy={busy}
-            size="sm"
-            locale={locale}
-            onSelect={handleSelect}
-          />
-
-          <div className="flex flex-col sm:flex-row gap-2">
-            <input
-              type="text"
-              value={comment}
-              disabled={!event.canRespond || busy}
-              onChange={(e) => setComment(e.target.value)}
-              placeholder={
-                isEn
-                  ? 'Optional note (e.g. 15 min late due to work)'
-                  : 'Optionaler Kommentar (z. B. Komme 15 Min. später wegen Arbeit)'
-              }
-              className="flex-1 px-3 py-2 text-xs rounded-lg border border-sl-border bg-sl-canvas text-sl-primary placeholder:text-sl-subtle focus:outline-none focus:border-sl-accent disabled:opacity-50"
-            />
-            {currentStatus && event.canRespond && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => handleSelect(currentStatus)}
-                className="px-3 py-2 rounded-lg border border-sl-border bg-sl-elevated hover:border-sl-border-strong text-xs font-medium text-sl-heading whitespace-nowrap shrink-0"
-              >
-                {isEn ? 'Save Note' : 'Kommentar sichern'}
-              </button>
-            )}
-          </div>
-
-          {!event.canRespond && event.isCutoffLockedForPlayers && (
-            <p className="text-xs text-sl-warning-text">
-              {isEn
-                ? 'Response deadline has passed. Contact a coach for late changes.'
-                : 'Rückmeldefrist abgelaufen. Bitte wende dich für kurzfristige Änderungen an einen Coach.'}
-            </p>
-          )}
-          {feedback && <p className="text-xs text-sl-success-text">{feedback}</p>}
-        </div>
-      </section>
-    </div>
-  );
+interface WidgetOpenEvent {
+  eventId: string;
+  spaceId: string;
+  spaceName?: string;
+  title: string;
+  category: 'TRAINING' | 'MEETING' | 'GAME' | 'OTHER';
+  startsAt: string;
+  endsAt: string;
+  canRespond: boolean;
+  readOnly: boolean;
 }
 
 /**
- * Eigenständiges Staff-Dashboard-Widget zur Rückmeldequote bezogen auf
- * tatsächlich eingeladene Personen (vorbereitet für künftige Core-Hub-Widgets).
+ * SDK v3.0 Start-Hub HomeWidget (`id: "open-rsvps"`, Scopes: `user` und `space`).
+ * Zeigt offene Rückmeldungen mit 1-Klick-Zu-/Absage.
  */
-export function StaffResponseRateWidget({
-  event,
-  liveCheckinEnabled,
-  locale = 'de',
-  onOpenDetail,
-  onOpenCheckIn,
-}: {
-  event: EventSummaryView | null;
-  liveCheckinEnabled: boolean;
-  locale?: string;
-  onOpenDetail: (eventId: string) => void;
-  onOpenCheckIn: (eventId: string) => void;
-}) {
-  const isEn = locale.startsWith('en');
+export function AttendanceHomeWidget({ ctx }: PluginHomeWidgetProps) {
+  const isEn = ctx.locale.startsWith('en');
+  const isUserScope = ctx.activeScope.type === 'user' || !ctx.space;
+  const [items, setItems] = useState<WidgetOpenEvent[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  if (!event) {
-    return (
-      <div className="sl-attendance-scope">
-        <section className="rounded-xl border border-sl-border bg-sl-surface p-5 space-y-2">
-          <p className="text-xs text-sl-muted">{isEn ? 'Staff Overview' : 'Staff-Rückmeldequote'}</p>
-          <p className="text-sm font-medium text-sl-heading">
-            {isEn ? 'No upcoming event scheduled' : 'Kein anstehender Termin geplant'}
-          </p>
-        </section>
-      </div>
-    );
+  const loadWidget = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const now = Date.now() - 3600_000;
+      const fromIso = new Date(now).toISOString();
+      const toIso = new Date(Date.now() + 60 * 86400_000).toISOString();
+
+      if (isUserScope) {
+        const cal = await fetchCalendarEvents({ scopeType: 'user', fromIso, toIso });
+        if (cal.available && cal.events.length > 0) {
+          await syncCalendarSnapshotsInUserScope(cal.events, ctx.apiFetch).catch(() => {});
+        }
+        const data = await fetchPersonalOverview(ctx.apiFetch);
+        const open = data.events
+          .filter((ev) => ev.isInvited && !ev.myResponse && Date.parse(ev.endsAt) >= now)
+          .slice(0, 4)
+          .map((ev) => ({
+            eventId: ev.id,
+            spaceId: ev.spaceId,
+            spaceName: ev.spaceName,
+            title: ev.title,
+            category: ev.category,
+            startsAt: ev.startsAt,
+            endsAt: ev.endsAt,
+            canRespond: ev.canRespond,
+            readOnly:
+              ev.spaceStatus === 'ARCHIVED' ||
+              ev.spaceStatus === 'LOCKED' ||
+              ev.effectiveRole === 'GUEST',
+          }));
+        setItems(open);
+      } else if (ctx.space) {
+        const cal = await fetchCalendarEvents({
+          scopeType: 'space',
+          spaceId: ctx.space.id,
+          fromIso,
+          toIso,
+        });
+        if (cal.available && cal.events.length > 0 && !ctx.isReadOnly) {
+          await syncCalendarSnapshotsInSpace(ctx.space.id, cal.events, ctx.apiFetch).catch(
+            () => {}
+          );
+        }
+        const boot = await fetchBootstrap(ctx.space.id, undefined, ctx.apiFetch);
+        const spaceReadOnly = Boolean(
+          ctx.isReadOnly ||
+            ctx.space.status === 'ARCHIVED' ||
+            ctx.space.status === 'LOCKED' ||
+            ctx.effectiveRole === 'GUEST'
+        );
+        const open = boot.events
+          .filter((ev) => ev.isInvited && !ev.myResponse && Date.parse(ev.endsAt) >= now)
+          .slice(0, 4)
+          .map((ev) => ({
+            eventId: ev.id,
+            spaceId: ctx.space!.id,
+            title: ev.title,
+            category: ev.category,
+            startsAt: ev.startsAt,
+            endsAt: ev.endsAt,
+            canRespond: ev.canRespond,
+            readOnly: spaceReadOnly,
+          }));
+        setItems(open);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Widget konnte nicht geladen werden.');
+    } finally {
+      setLoading(false);
+    }
+  }, [isUserScope, ctx.space, ctx.isReadOnly, ctx.effectiveRole, ctx.apiFetch]);
+
+  useEffect(() => {
+    void loadWidget();
+  }, [loadWidget]);
+
+  async function handleQuickVote(item: WidgetOpenEvent, status: AttendanceStatus) {
+    if (item.readOnly || !item.canRespond) return;
+    setBusyId(item.eventId);
+    setError(null);
+    try {
+      await submitRsvp(
+        item.spaceId,
+        item.eventId,
+        { status, comment: '' },
+        isUserScope ? undefined : ctx.apiFetch
+      );
+      setItems((prev) => prev.filter((e) => e.eventId !== item.eventId));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Rückmeldung fehlgeschlagen.');
+    } finally {
+      setBusyId(null);
+    }
   }
 
-  const answered = event.counts.invited - event.counts.unanswered;
-  const responseRate =
-    event.counts.invited > 0 ? Math.round((answered / event.counts.invited) * 100) : 0;
+  function openEvent(item: WidgetOpenEvent) {
+    const target = buildCalendarEventUrl(item.spaceId, item.eventId);
+    if (ctx.navigateToUri) {
+      ctx.navigateToUri(target);
+    } else if (typeof window !== 'undefined') {
+      window.location.assign(target);
+    }
+  }
 
   return (
     <div className="sl-attendance-scope">
-      <section className="rounded-xl border border-sl-border bg-sl-surface p-5 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-start gap-3.5 min-w-0">
-            <CategoryIconBadge category={event.category} size="md" />
-            <div className="space-y-1 min-w-0">
-              <div className="flex items-center gap-2 text-xs text-sl-muted">
-                <span>{isEn ? 'Staff Response Monitor' : 'Rückmeldequote · Nächster Termin'}</span>
-                <span aria-hidden="true">·</span>
-                <span>{formatTargetSummary(event, locale)}</span>
-              </div>
-              <h2 className="text-base font-bold text-sl-heading truncate">{event.title}</h2>
-              <p className="text-xs font-mono tabular-nums text-sl-muted">
-                {formatEventDateRange(event.startsAt, event.endsAt, locale)}
-              </p>
-            </div>
+      <section className="rounded-xl border border-sl-border bg-sl-surface p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-semibold text-sl-heading">
+              {isEn ? 'Open Attendance Responses' : 'Offene Rückmeldungen'}
+            </h3>
+            <p className="text-[11px] text-sl-muted">
+              {isUserScope
+                ? isEn
+                  ? 'Across all your spaces'
+                  : 'Über alle deine Spaces'
+                : ctx.space?.name ?? ''}
+            </p>
           </div>
-
-          <div className="text-right">
-            <div className="text-2xl font-bold font-mono tabular-nums text-sl-heading">
-              {responseRate}%
-            </div>
-            <div className="text-xs font-mono tabular-nums text-sl-muted">
-              {answered} / {event.counts.invited} {isEn ? 'responded' : 'rückgemeldet'}
-            </div>
-          </div>
-        </div>
-
-        <div className="h-2 w-full rounded-full bg-sl-canvas border border-sl-border overflow-hidden flex">
-          {event.counts.invited > 0 && (
-            <>
-              <div
-                className="bg-sl-success h-full"
-                style={{ width: `${(event.counts.present / event.counts.invited) * 100}%` }}
-              />
-              <div
-                className="bg-sl-border-strong h-full"
-                style={{ width: `${(event.counts.inactive / event.counts.invited) * 100}%` }}
-              />
-              <div
-                className="bg-sl-warning-text h-full"
-                style={{ width: `${(event.counts.uncertain / event.counts.invited) * 100}%` }}
-              />
-              <div
-                className="bg-sl-danger h-full"
-                style={{ width: `${(event.counts.absent / event.counts.invited) * 100}%` }}
-              />
-            </>
-          )}
-        </div>
-
-        <dl className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
-          <div className="rounded-lg border border-sl-border bg-sl-canvas px-3 py-2">
-            <dt className="text-sl-muted">{isEn ? 'Present' : 'Anwesend'}</dt>
-            <dd className="text-sm font-semibold font-mono tabular-nums text-sl-success-text">
-              {event.counts.present}
-            </dd>
-          </div>
-          <div className="rounded-lg border border-sl-border bg-sl-canvas px-3 py-2">
-            <dt className="text-sl-muted">{isEn ? 'Inactive' : 'Inaktiv'}</dt>
-            <dd className="text-sm font-semibold font-mono tabular-nums text-sl-primary">
-              {event.counts.inactive}
-            </dd>
-          </div>
-          <div className="rounded-lg border border-sl-border bg-sl-canvas px-3 py-2">
-            <dt className="text-sl-muted">{isEn ? 'Uncertain' : 'Unsicher'}</dt>
-            <dd className="text-sm font-semibold font-mono tabular-nums text-sl-warning-text">
-              {event.counts.uncertain}
-            </dd>
-          </div>
-          <div className="rounded-lg border border-sl-border bg-sl-canvas px-3 py-2">
-            <dt className="text-sl-muted">{isEn ? 'Absent' : 'Abwesend'}</dt>
-            <dd className="text-sm font-semibold font-mono tabular-nums text-sl-danger-text">
-              {event.counts.absent}
-            </dd>
-          </div>
-          <div className="rounded-lg border border-sl-border bg-sl-canvas px-3 py-2">
-            <dt className="text-sl-muted">{isEn ? 'Open' : 'Offen'}</dt>
-            <dd className="text-sm font-semibold font-mono tabular-nums text-sl-warning-text">
-              {event.counts.unanswered}
-            </dd>
-          </div>
-        </dl>
-
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          {liveCheckinEnabled && (
-            <button
-              type="button"
-              onClick={() => onOpenCheckIn(event.id)}
-              className="px-3 py-2 rounded-lg border border-sl-border-strong hover:bg-sl-elevated text-xs font-medium text-sl-heading inline-flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <CheckSquare className="w-3.5 h-3.5" />
-              <span>{isEn ? 'Live Check-In' : 'Live-Check-In öffnen'}</span>
-            </button>
-          )}
           <button
             type="button"
-            onClick={() => onOpenDetail(event.id)}
-            className="px-3 py-2 rounded-lg bg-sl-accent hover:bg-sl-accent-hover text-xs font-semibold text-sl-accent-contrast inline-flex items-center gap-1.5 whitespace-nowrap"
+            onClick={() => ctx.navigateToView('overview')}
+            className="text-xs font-medium text-sl-accent hover:underline inline-flex items-center gap-0.5 whitespace-nowrap"
           >
-            <span>{isEn ? 'Open Roster Status' : 'Teilnehmerliste prüfen'}</span>
+            <span>{isEn ? 'All' : 'Alle'}</span>
             <ChevronRight className="w-3.5 h-3.5" />
           </button>
         </div>
+
+        {loading ? (
+          <p className="text-xs text-sl-muted py-4 text-center">
+            {isEn ? 'Loading…' : 'Wird geladen…'}
+          </p>
+        ) : items.length === 0 ? (
+          <div className="rounded-lg border border-sl-border bg-sl-canvas/60 px-3 py-5 text-center space-y-1.5">
+            <CheckCircle2 className="w-5 h-5 text-sl-success-text mx-auto" />
+            <p className="text-xs font-medium text-sl-heading">
+              {isEn ? 'All caught up' : 'Alle Rückmeldungen erledigt'}
+            </p>
+            <p className="text-[11px] text-sl-muted">
+              {isEn
+                ? 'No open event invitations waiting for your reply.'
+                : 'Aktuell sind keine Termine ohne Rückmeldung offen.'}
+            </p>
+          </div>
+        ) : (
+          <ul className="divide-y divide-sl-border">
+            {items.map((item) => {
+              const disabled = item.readOnly || !item.canRespond || busyId === item.eventId;
+              return (
+                <li
+                  key={`${item.spaceId}:${item.eventId}`}
+                  className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-2.5"
+                >
+                  <button
+                    type="button"
+                    onClick={() => openEvent(item)}
+                    className="flex items-center gap-2.5 min-w-0 text-left hover:opacity-85 transition-opacity"
+                  >
+                    <CategoryIconBadge category={item.category} size="sm" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-sl-heading truncate">
+                        {item.title}
+                      </div>
+                      <div className="text-[11px] text-sl-muted truncate font-mono tabular-nums">
+                        {item.spaceName ? `${item.spaceName} · ` : ''}
+                        {formatEventDateOnly(item.startsAt, ctx.locale)} ·{' '}
+                        {formatEventTimeRange(item.startsAt, item.endsAt, ctx.locale)}
+                      </div>
+                    </div>
+                  </button>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => void handleQuickVote(item, 'PRESENT')}
+                      aria-label={isEn ? 'Attend' : 'Zusagen'}
+                      title={isEn ? 'Present' : 'Anwesend'}
+                      className="w-7 h-7 rounded-md border border-sl-success/40 bg-sl-success/10 text-sl-success-text hover:bg-sl-success hover:text-white inline-flex items-center justify-center transition-colors disabled:opacity-40"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => void handleQuickVote(item, 'UNCERTAIN')}
+                      aria-label={isEn ? 'Uncertain' : 'Unsicher'}
+                      title={isEn ? 'Uncertain' : 'Unsicher'}
+                      className="w-7 h-7 rounded-md border border-sl-warning-text/40 bg-sl-warning-text/10 text-sl-warning-text hover:bg-sl-warning-text/25 inline-flex items-center justify-center transition-colors disabled:opacity-40"
+                    >
+                      <HelpCircle className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => void handleQuickVote(item, 'ABSENT')}
+                      aria-label={isEn ? 'Decline' : 'Absagen'}
+                      title={isEn ? 'Absent' : 'Abwesend'}
+                      className="w-7 h-7 rounded-md border border-sl-danger/40 bg-sl-danger/10 text-sl-danger-text hover:bg-sl-danger hover:text-white inline-flex items-center justify-center transition-colors disabled:opacity-40"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        {error && <p className="text-[11px] text-sl-danger-text">{error}</p>}
       </section>
     </div>
   );

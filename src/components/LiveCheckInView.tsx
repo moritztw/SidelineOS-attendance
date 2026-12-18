@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, Check, CheckSquare, PauseCircle, X } from 'lucide-react';
+import type { ApiFetchFn } from '../api/attendanceApi.ts';
+import { buildEventPdfmeInputs } from '../services/stats.ts';
 import {
   collectAvailableGroups,
   collectAvailablePositions,
@@ -12,9 +14,12 @@ import type {
   EventSummaryView,
   RosterMember,
 } from '../types.ts';
+import { PdfmeExportMenu } from './PdfmeExportMenu.tsx';
 import { STATUS_META, formatEventDateRange } from './StatusControls.tsx';
 
 export function LiveCheckInView({
+  spaceId,
+  spaceName,
   events,
   selectedEventId,
   detail,
@@ -22,13 +27,17 @@ export function LiveCheckInView({
   liveCheckinEnabled,
   roster,
   groups,
-  userGroups,
+  userTags,
   isReadOnly = false,
   locale = 'de',
+  apiFetch,
+  navigateToUri,
   onSelectEvent,
   onSaveCheckIn,
-  onOpenTeamSettings,
+  onOpenSpaceSettings,
 }: {
+  spaceId: string;
+  spaceName: string;
   events: EventSummaryView[];
   selectedEventId: string | null;
   detail: EventDetailView | null;
@@ -36,12 +45,14 @@ export function LiveCheckInView({
   liveCheckinEnabled: boolean;
   roster: RosterMember[];
   groups: AttendanceGroup[];
-  userGroups: string[];
+  userTags: string[];
   isReadOnly?: boolean;
   locale?: string;
+  apiFetch?: ApiFetchFn;
+  navigateToUri?: (uriOrPath: string) => void;
   onSelectEvent: (eventId: string) => void;
   onSaveCheckIn: (eventId: string, userUuid: string, actualStatus: CheckInStatus) => Promise<void>;
-  onOpenTeamSettings?: () => void;
+  onOpenSpaceSettings?: () => void;
 }) {
   const isEn = locale.startsWith('en');
   const [groupFilter, setGroupFilter] = useState<string>('ALL');
@@ -50,8 +61,8 @@ export function LiveCheckInView({
   const [error, setError] = useState<string | null>(null);
 
   const availableGroups = useMemo(
-    () => collectAvailableGroups(roster, groups, userGroups),
-    [roster, groups, userGroups]
+    () => collectAvailableGroups(roster, groups, userTags),
+    [roster, groups, userTags]
   );
   const availablePositions = useMemo(() => collectAvailablePositions(roster), [roster]);
 
@@ -96,16 +107,16 @@ export function LiveCheckInView({
         </h2>
         <p className="text-xs text-sl-muted max-w-md mx-auto">
           {isEn
-            ? 'Team Admins can enable on-field Soll-vs-Ist check-in under Club Settings → Modules → Attendance, Deadlines & Check-In.'
-            : 'Team-Admins können das optionale Live-Check-In-Werkzeug unter Vereins-Einstellungen → Module → Anwesenheit, Fristen & Check-In freischalten.'}
+            ? 'Space Admins can enable on-field Soll-vs-Ist check-in under Space Settings → Modules → Attendance, Deadlines & Check-In.'
+            : 'Space-Admins können das optionale Live-Check-In-Werkzeug unter Space-Einstellungen → Module → Anwesenheit, Fristen & Check-In freischalten.'}
         </p>
-        {onOpenTeamSettings && (
+        {onOpenSpaceSettings && (
           <button
             type="button"
-            onClick={onOpenTeamSettings}
+            onClick={onOpenSpaceSettings}
             className="px-4 py-2 rounded-lg bg-sl-accent hover:bg-sl-accent-hover text-xs font-semibold text-sl-accent-contrast"
           >
-            {isEn ? 'Open Team Settings' : 'Team-Einstellungen öffnen'}
+            {isEn ? 'Open Space Settings' : 'Space-Einstellungen öffnen'}
           </button>
         )}
       </section>
@@ -177,7 +188,7 @@ export function LiveCheckInView({
                 onChange={(e) => setGroupFilter(e.target.value)}
                 className="min-h-[38px] px-3 py-2 text-xs rounded-lg border border-sl-border bg-sl-canvas text-sl-heading"
               >
-                <option value="ALL">{isEn ? 'All Groups' : 'Alle Gruppen'}</option>
+                <option value="ALL">{isEn ? 'All Tags' : 'Alle Gruppen / Tags'}</option>
                 {availableGroups.map((grp) => (
                   <option key={grp.key} value={grp.key}>
                     {grp.label}
@@ -199,6 +210,25 @@ export function LiveCheckInView({
                   </option>
                 ))}
               </select>
+            )}
+
+            {detail && (
+              <PdfmeExportMenu
+                activeScopeType="space"
+                spaceId={spaceId}
+                fileName={`checkin-${detail.event.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
+                buildInputs={() =>
+                  buildEventPdfmeInputs({
+                    detail,
+                    spaceName,
+                    locale,
+                  })
+                }
+                locale={locale}
+                label={isEn ? 'Check-In PDF' : 'Check-In-Liste PDF'}
+                apiFetch={apiFetch}
+                navigateToUri={navigateToUri}
+              />
             )}
           </div>
         </div>
@@ -248,7 +278,7 @@ export function LiveCheckInView({
             const actual = checkin?.actualStatus ?? null;
             const hasDeviation =
               actual !== null && response !== null && actual !== response.status;
-            const groupPosText = [member.groups.join(', '), member.position]
+            const groupPosText = [member.tags.join(', '), member.position]
               .filter(Boolean)
               .join(' · ');
 

@@ -56,14 +56,28 @@ async function buildClientCss() {
     );
 
   const prettyCheck = optimize(scopedCss, { minify: false }).code;
-  const leakedLines = prettyCheck
-    .split('\n')
-    .filter(
-      (line) =>
-        line.includes('{') &&
-        !line.trim().startsWith('@') &&
-        !line.includes(CSS_SCOPE_SELECTOR)
-    );
+  const leakedLines = [];
+  let keyframesDepth = 0;
+  for (const line of prettyCheck.split('\n')) {
+    const trimmed = line.trim();
+    if (keyframesDepth > 0) {
+      if (trimmed.includes('{')) keyframesDepth += (trimmed.match(/\{/g) ?? []).length;
+      if (trimmed.includes('}')) keyframesDepth -= (trimmed.match(/\}/g) ?? []).length;
+      continue;
+    }
+    if (/^@keyframes\b/.test(trimmed)) {
+      keyframesDepth += (trimmed.match(/\{/g) ?? []).length;
+      keyframesDepth -= (trimmed.match(/\}/g) ?? []).length;
+      continue;
+    }
+    if (
+      line.includes('{') &&
+      !trimmed.startsWith('@') &&
+      !line.includes(CSS_SCOPE_SELECTOR)
+    ) {
+      leakedLines.push(line);
+    }
+  }
   if (leakedLines.length > 0 || /:root\b|:host\b/.test(prettyCheck)) {
     throw new Error(
       `Unisolierte CSS-Selektoren gefunden: ${leakedLines.join('; ')}`

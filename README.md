@@ -1,42 +1,76 @@
-# SidelineOS-attendance
+<p align="center">
+  <img src="docs/assets/sidelineos-logo.svg" alt="SidelineOS Logo" width="140" />
+</p>
 
-Anwesenheits-, Kalender- und Verfügbarkeits-Plugin für **[SidelineOS-Core](https://github.com/moritztw/SidelineOS-core)** (SDK `v2.0`, kompatibel ab Core `v0.2.0` inkl. 4-Schichten-Navigation, sportart-agnostischer Rollen & Gruppen, Team-Archivierung/Read-Only-Modus, Storage-API und Semantik-Tokens `sl-*`).
+# SidelineOS – Anwesenheit & Kader-Check-In
 
-## Funktionsumfang
+> Teil des **[SidelineOS-Ökosystems](https://github.com/moritztw/SidelineOS)** · Kategorie: **`organisation`** · SDK: **`v3.0`**
 
-- **Eigenes Event- & Kalendermodul:** Einzeltermine und Serientermine (erzeugen eigenständige Einzeltermine gemäß Einzeltermin-Pflicht), eigenständige Plugin-Saisons (`mod_attendance_seasons`) sowie Deep-Links (`/modules/attendance/<ansicht>?event=<id>`).
-- **Zielgruppen-Einladungen & Sichtbarkeit:** Adressierung über dynamische, sportart-agnostische Gruppen (`ctx.userGroups` & plugin-verwaltete Gruppen), optionale Positions-Metadaten, Team-Rollen (`TEAM_ADMIN`, `STAFF`, `MEMBER`) sowie Einzelpersonen. Team-Admins wählen zwischen transparenter Ansicht für Nicht-Eingeladene oder vollständigem Ausblenden.
-- **4-Stufen-Statusmodell & Kommentar:** `PRESENT` (Anwesend), `INACTIVE` (Inaktiv vor Ort), `UNCERTAIN` (Unsicher), `ABSENT` (Abwesend) inkl. Freitext-Anmerkung.
-- **Langzeitabwesenheiten:** Zeiträume (Urlaub, Verletzung, Privat) setzen zukünftige eingeladene Termine automatisch auf `ABSENT`, solange kein manueller Override am Einzeltermin gesetzt wird.
-- **Fristen, Datenschutz & Read-Only-Modus:** Globale Standard-Rückmeldefrist mit Einzeltermin-Override, Sichtbarkeitsregeln für Abmeldegründe sowie vollständige Unterstützung archivierter Teams (`ctx.isReadOnly`).
-- **Live-Check-In (Opt-In):** Touch-optimiertes Platzwerkzeug für `TEAM_ADMIN` & `STAFF` zum Soll-vs-Ist-Abgleich.
-- **Statistiken & CSV-Export:** Beteiligungsquoten ausschließlich auf Basis eingeladener Termine, gruppiert nach Gruppen und optionalen Positionen.
-- **Anhänge & Links (Core Storage v2):** Web-Links und direkte Datei-Anhänge über `ctx.storage` (`storage:team-rw`) inkl. Quota-Prüfung (`413`) und geschützter Verwaltung exklusiv für `TEAM_ADMIN` und `STAFF` (Downloads bleiben auch im archivierten Team nutzbar).
-- **Theme- & Token-Unterstützung:** Alle Oberflächen, Overlays und Settings-Panels nutzen ausschließlich die semantischen Core-Design-Tokens (`sl-*` / `var(--sl-*)`) innerhalb von `.sl-attendance-scope`.
+Sportart-agnostisches Anwesenheitsmodul für SidelineOS Spaces. Ermöglicht verbindliche 4-Status-Rückmeldungen, automatische Antwortfristen, Langzeitabwesenheiten, Live-Check-In auf dem Platz sowie faire Saison-Statistiken — sauber angedockt an `SidelineOS-calendar` und optional erweiterbar durch `SidelineOS-pdfme`.
 
-## Berechtigungen (`plugin.json`)
+---
 
-- `db:plugin-schema` (Schema `plugin_attendance`)
-- `storage:team-rw` (`storagePrefix: "attendance"`)
-- `notifications:send`
-- `ui:account-panel`
-- `ui:club-panel`
+## Zielgruppen
 
-## Lokale Entwicklung & Prüfung
+- **Trainer & Spieler:** 1-Klick-Rückmeldungen im Start-Hub, unter `/me` und direkt im Kalender-Termin, Langzeitabwesenheiten ohne manuellen Pflegeaufwand sowie Touch-optimierter Soll-/Ist-Check-In am Spielfeldrand.
+- **Space- & Vereins-Admins:** Transparente oder exklusive Sichtbarkeitsregeln, Datenschutz-Option (`STAFF_ONLY`), Standard-Fristen, Zielgruppen, Saisons sowie CSV- und PDF-Auswertungen.
+- **System-Admins / Entwickler:** Vollständig isoliertes PostgreSQL-Schema (`plugin_attendance`), keine privilegierten Capabilities, lose gekoppelte Cross-Plugin-Integration via SDK v3.0 Entity-Slots und `pdfme` Export-API.
+
+## Abhängigkeiten & Schnittstellen
+
+### Abhängigkeiten
+| Abhängigkeit | Version / Typ | Pflicht | Beschreibung |
+|---|---|---|---|
+| `SidelineOS-core` | `>= 0.3.0` | Ja | Basis-Laufzeit, Unified Space Model, Notification-Pipeline & ImportMap |
+| `@sidelineos/plugin-sdk` | `^3.0.0` | Ja | SDK-Vertrag (Client-, Server- & Such-Hooks) |
+| `SidelineOS-calendar` | `>= 1.0.0` | Empfohlen | Termin-Quelle (`sideline://calendar/event/<id>`) & Host für Entity-Slots |
+| `SidelineOS-pdfme` | `>= 1.0.0` | Nein | Optionaler PDF-Export (Direkt-PDF & 30-Min.-Handoff) für Listen & Statistiken |
+
+### Bereitgestellte Endpunkte & Erweiterungspunkte (Ausgehend)
+| Typ | Pfad / Slot / URI | Beschreibung |
+|---|---|---|
+| API (`user`) | `/api/v3/plugins/attendance/me/*` | Space-übergreifende `/me`-Übersicht, Kalender-Sync & Nutzer-Einstellungen |
+| API (`space`) | `/api/v3/plugins/attendance/spaces/:spaceId/*` | Bootstrap, Entity-Links, Batched Badges, RSVP, Regeln, Live-Check-In, Abwesenheiten, Statistiken |
+| Widget | `open-rsvps` (`ui:home-widget`) | Start-Hub-Widget für offene Rückmeldungen in `user`- und `space`-Scopes |
+| Entity-Slot | `calendar.event.detail.sidebar` (`ui:entity-slot`) | Vollständiges RSVP-, Regel-, Check-In- & PDF-Panel im Kalender-Termindetail |
+| Entity-Slot | `calendar.event.card.badges` (`ui:entity-slot`) | Kompakter Status- & Zusagen-Indikator auf Kalender-Kacheln (25 ms Batching) |
+| Settings-Panels | `attendance-user-prefs` / `attendance-space-config` | Account-Benachrichtigungen & Space-Konfiguration |
+| Globale Suche | `searchEntities` (`⌘K`) | Durchsucht verknüpfte Termine im aktiven Space oder in `memberSpaces` |
+
+### Genutzte Core- & Plugin-Schnittstellen (Eingehend)
+| Capability / Hook | Pflicht | Zweck |
+|---|---|---|
+| `db:plugin-schema` | Ja | Isoliertes Schema `plugin_attendance` (`001`–`003`) |
+| `notifications:send` | Ja | Termin-Einladungen & Erinnerungen vor Fristablauf |
+| `metrics:emit` | Ja | Datenschutzfreundliche Ereigniszähler (`attendance.*`) |
+| `ui:home-widget` | Ja | Einbettung im Core Start-Hub |
+| `ui:entity-slot` | Ja | Andocken an `SidelineOS-calendar` (`calendar.event`) |
+| `ui:account-panel` / `ui:space-panel` | Ja | Einstellungs-Panels in Account- und Space-Settings |
+| `/api/v3/plugins/calendar/*` | Optional | Lose gekoppelter Terminabruf aus `SidelineOS-calendar` |
+| `/api/v3/plugins/pdfme/*/export/*` | Optional | Direkt-PDF-Rendering & Handoff-Übergabe an `SidelineOS-pdfme` |
+
+## Schnellstart
 
 ```bash
-npm install --legacy-peer-deps
-npm run lint        # TypeScript-Prüfung (tsc --noEmit)
-npm test            # Build + Domain-, Server- & Contract-Tests
-npm run pack:plugin # Erzeugt build-release/attendance.tar.gz + .sha256 + plugin.json
+npm install
+npm run lint
+npm test
+npm run build
 ```
 
-## Installation in SidelineOS-Core
+## Dokumentation
 
-1. **Dev-Modus (`DEV_ALLOW_GIT_INSTALL=true`):** Im Sysadmin-Plugin-Store unter *Dev: Git Clone & Build* das Repository angeben.
-2. **Offline-Upload:** `npm run pack:plugin` ausführen und `build-release/attendance.tar.gz` (samt `.sha256`) hochladen.
-3. **GitHub Release:** Tag pushen (`git tag v2.0.0 && git push origin v2.0.0`) — die GitHub Action veröffentlicht `attendance.tar.gz`, `attendance.tar.gz.sha256` und `plugin.json`.
+Die vollständige Dokumentation liegt direkt in diesem Repository unter [`docs/`](docs/):
+
+1. [01 – Überblick](docs/01-ueberblick.md)
+2. [02 – Nutzer Dokumentation](docs/02-nutzer-dokumentation.md)
+3. [03 – Administration](docs/03-administration.md)
+4. [04 – Entwicklung](docs/04-entwicklung.md)
+
+## Transparenzhinweis zur Entwicklung
+
+Dieses Repository wurde maßgeblich mit Unterstützung von KI-Werkzeugen entworfen und entwickelt. Der Quellcode wurde bisher nicht vollständig manuell Zeile für Zeile durch Menschen auditiert. Bitte prüfe sicherheitskritische Konfigurationen vor dem produktiven Einsatz und melde Fehler oder Sicherheitslücken gerne als GitHub Issue.
 
 ## Lizenz
 
-GNU Affero General Public License v3.0 (AGPLv3) — siehe `LICENSE`.
+Veröffentlicht unter der **GNU Affero General Public License v3.0 (AGPL-3.0)** – siehe [`LICENSE`](LICENSE).

@@ -180,12 +180,16 @@ export function formatEventDateRange(startsAt: string, endsAt: string, locale = 
 export function formatRoleLabel(role: string, locale = 'de'): string {
   const isEn = locale.startsWith('en');
   switch (role) {
+    case 'SPACE_ADMIN':
     case 'TEAM_ADMIN':
-      return 'Team-Admin';
+    case 'CLUB_ADMIN':
+      return 'Space-Admin';
     case 'STAFF':
       return 'Staff';
     case 'MEMBER':
       return isEn ? 'Member' : 'Mitglied';
+    case 'GUEST':
+      return isEn ? 'Guest' : 'Gast';
     default:
       return role;
   }
@@ -194,7 +198,7 @@ export function formatRoleLabel(role: string, locale = 'de'): string {
 export function formatTargetSummary(target: EventTargetCriteria, locale = 'de'): string {
   const isEn = locale.startsWith('en');
   if (target.targetAll) {
-    return isEn ? 'Entire Team' : 'Gesamtes Team';
+    return isEn ? 'Entire Space' : 'Gesamter Space';
   }
   const parts: string[] = [];
   if (target.targetGroups.length > 0) {

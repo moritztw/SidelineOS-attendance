@@ -1,19 +1,24 @@
 import { useMemo, useState } from 'react';
 import {
+  AlertCircle,
   Calendar,
   CalendarDays,
   CheckSquare,
   ChevronRight,
   Clock,
+  ExternalLink,
   Lock,
   MapPin,
-  Paperclip,
-  Plus,
   Search,
   SlidersHorizontal,
   Users,
 } from 'lucide-react';
-import { buildEventDetailUrl, isModifiedLinkClick } from '../services/routing.ts';
+import {
+  buildCalendarEventUrl,
+  buildCalendarHomeUrl,
+  buildEventDetailUrl,
+  isModifiedLinkClick,
+} from '../services/routing.ts';
 import type { AttendanceStatus, EventCategory, EventSummaryView } from '../types.ts';
 import { PendingResponsesCard } from './SidebarCards.tsx';
 import {
@@ -28,10 +33,12 @@ import {
 } from './StatusControls.tsx';
 
 export function OverviewListView({
+  spaceId,
   events,
   openInvitedEvents,
-  nextTeamEvent,
+  nextSpaceEvent,
   liveCheckinEnabled,
+  calendarAvailable,
   isStaff,
   isReadOnly = false,
   busyRsvp,
@@ -39,13 +46,15 @@ export function OverviewListView({
   getEventHref,
   onSelectEvent,
   onQuickRsvp,
-  onCreateEvent,
   onOpenCheckIn,
+  navigateToUri,
 }: {
+  spaceId: string;
   events: EventSummaryView[];
   openInvitedEvents: EventSummaryView[];
-  nextTeamEvent: EventSummaryView | null;
+  nextSpaceEvent: EventSummaryView | null;
   liveCheckinEnabled: boolean;
+  calendarAvailable: boolean;
   isStaff: boolean;
   isReadOnly?: boolean;
   busyRsvp: boolean;
@@ -53,11 +62,12 @@ export function OverviewListView({
   getEventHref?: (eventId: string) => string;
   onSelectEvent: (eventId: string) => void;
   onQuickRsvp: (eventId: string, status: AttendanceStatus) => Promise<void>;
-  onCreateEvent: () => void;
   onOpenCheckIn: (eventId: string) => void;
+  navigateToUri?: (uriOrPath: string) => void;
 }) {
   const isEn = locale.startsWith('en');
-  const resolveHref = getEventHref ?? ((id: string) => buildEventDetailUrl(id, { currentTab: 'overview' }));
+  const resolveHref =
+    getEventHref ?? ((id: string) => buildEventDetailUrl(id, { spaceId, currentTab: 'overview' }));
   const [timeScope, setTimeScope] = useState<'UPCOMING' | 'ALL' | 'PAST'>('UPCOMING');
   const [searchQuery, setSearchQuery] = useState('');
   const [showFilters, setShowFilters] = useState(false);
@@ -107,20 +117,42 @@ export function OverviewListView({
   const remainingEvents = filtered.length > 1 ? filtered.slice(1) : [];
 
   const staffRate = useMemo(() => {
-    if (!nextTeamEvent || nextTeamEvent.counts.invited === 0) return null;
-    const answered = nextTeamEvent.counts.invited - nextTeamEvent.counts.unanswered;
+    if (!nextSpaceEvent || nextSpaceEvent.counts.invited === 0) return null;
+    const answered = nextSpaceEvent.counts.invited - nextSpaceEvent.counts.unanswered;
     return {
       answered,
-      invited: nextTeamEvent.counts.invited,
-      percent: Math.round((answered / nextTeamEvent.counts.invited) * 100),
+      invited: nextSpaceEvent.counts.invited,
+      percent: Math.round((answered / nextSpaceEvent.counts.invited) * 100),
     };
-  }, [nextTeamEvent]);
+  }, [nextSpaceEvent]);
+
+  function openCalendar(url: string) {
+    if (navigateToUri) {
+      navigateToUri(url);
+    } else if (typeof window !== 'undefined') {
+      window.location.assign(url);
+    }
+  }
 
   return (
     <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_300px] gap-5 items-start">
-      {/* Linke Hauptspalte: Kommende Termine */}
       <div className="min-w-0 space-y-4">
-        {/* Kopfzeile mit Zeitraum-Umschalter, Suche & Filter-Toggle */}
+        {!calendarAvailable && (
+          <div className="rounded-xl border border-sl-border bg-sl-surface px-4 py-3.5 flex items-start gap-3">
+            <AlertCircle className="w-4 h-4 text-sl-warning-text shrink-0 mt-0.5" />
+            <div className="space-y-0.5 text-xs">
+              <div className="font-semibold text-sl-heading">
+                {isEn ? 'SidelineOS-calendar is not active' : 'SidelineOS-calendar ist nicht aktiv'}
+              </div>
+              <p className="text-sl-muted">
+                {isEn
+                  ? 'Events are scheduled in the official Calendar plugin. Enable SidelineOS-calendar in Space settings to plan new events; historical statistics and absences remain available.'
+                  : 'Termine werden im offiziellen Kalender-Plugin gepflegt. Aktiviere SidelineOS-calendar in den Space-Einstellungen für neue Termine — Statistiken und Abwesenheiten bleiben weiterhin abrufbar.'}
+              </p>
+            </div>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-lg font-semibold text-sl-heading whitespace-nowrap">
             {timeScope === 'PAST'
@@ -192,23 +224,22 @@ export function OverviewListView({
               }`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{isEn ? 'Filter' : 'Filter'}</span>
+              <span className="hidden sm:inline">Filter</span>
             </button>
 
-            {isStaff && !isReadOnly && (
+            {calendarAvailable && (
               <button
                 type="button"
-                onClick={onCreateEvent}
+                onClick={() => openCalendar(buildCalendarHomeUrl(spaceId))}
                 className="min-h-[34px] px-3 py-2 rounded-lg bg-sl-accent hover:bg-sl-accent-hover text-xs font-semibold text-sl-accent-contrast inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{isEn ? 'New Event' : 'Neuer Termin'}</span>
+                <CalendarDays className="w-3.5 h-3.5" />
+                <span>{isEn ? 'Open Calendar' : 'Zum Kalender'}</span>
               </button>
             )}
           </div>
         </div>
 
-        {/* Ausklappbare Zusatzfilter */}
         {showFilters && (
           <div className="rounded-xl border border-sl-border bg-sl-surface p-3.5 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2.5">
@@ -250,8 +281,7 @@ export function OverviewListView({
           </div>
         )}
 
-        {/* Kompakter Staff-Schnellüberblick für Coaches/Admins */}
-        {isStaff && nextTeamEvent && staffRate && (
+        {isStaff && nextSpaceEvent && staffRate && (
           <div className="rounded-xl border border-sl-border bg-sl-surface px-4 py-3 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs min-w-0">
               <span className="font-semibold text-sl-heading">
@@ -261,7 +291,7 @@ export function OverviewListView({
                 {staffRate.percent}%
               </span>
               <span className="text-sl-muted font-mono tabular-nums">
-                ({staffRate.answered}/{staffRate.invited} · {nextTeamEvent.counts.present}{' '}
+                ({staffRate.answered}/{staffRate.invited} · {nextSpaceEvent.counts.present}{' '}
                 {isEn ? 'Present' : 'Anwesend'})
               </span>
             </div>
@@ -270,7 +300,7 @@ export function OverviewListView({
               {liveCheckinEnabled && (
                 <button
                   type="button"
-                  onClick={() => onOpenCheckIn(nextTeamEvent.id)}
+                  onClick={() => onOpenCheckIn(nextSpaceEvent.id)}
                   className="px-2.5 py-1.5 rounded-lg border border-sl-border-strong bg-sl-elevated hover:text-sl-heading text-xs font-medium text-sl-primary inline-flex items-center gap-1.5 whitespace-nowrap"
                 >
                   <CheckSquare className="w-3.5 h-3.5" />
@@ -278,11 +308,11 @@ export function OverviewListView({
                 </button>
               )}
               <a
-                href={resolveHref(nextTeamEvent.id)}
+                href={resolveHref(nextSpaceEvent.id)}
                 onClick={(e) => {
                   if (isModifiedLinkClick(e)) return;
                   e.preventDefault();
-                  onSelectEvent(nextTeamEvent.id);
+                  onSelectEvent(nextSpaceEvent.id);
                 }}
                 className="px-2.5 py-1.5 rounded-lg border border-sl-border hover:border-sl-border-strong text-xs font-medium text-sl-primary hover:text-sl-heading inline-flex items-center gap-1 whitespace-nowrap"
               >
@@ -293,53 +323,53 @@ export function OverviewListView({
           </div>
         )}
 
-        {/* Leerzustand */}
         {!featuredEvent ? (
           <section className="rounded-xl border border-sl-border bg-sl-surface p-10 text-center space-y-3">
             <CalendarDays className="w-9 h-9 text-sl-subtle mx-auto" />
             <p className="text-sm font-semibold text-sl-heading">
               {events.length === 0
                 ? isEn
-                  ? 'No events scheduled for this season'
-                  : 'Noch keine Termine in dieser Saison'
+                  ? 'No linked events in this season yet'
+                  : 'Noch keine verknüpften Termine in dieser Saison'
                 : isEn
                   ? 'No events match your filters.'
                   : 'Keine Termine für diesen Filter gefunden.'}
             </p>
-            <p className="text-xs text-sl-muted">
+            <p className="text-xs text-sl-muted max-w-md mx-auto">
               {events.length === 0
                 ? isEn
-                  ? 'Create the first practice or meeting event for your team.'
-                  : 'Erstelle den ersten Trainings- oder Meeting-Termin für dein Team.'
+                  ? 'Schedule events in SidelineOS-calendar — attendance tracking and RSVP controls attach automatically.'
+                  : 'Lege Termine in SidelineOS-calendar an — Rückmeldungen, Fristen und Check-In docken dort automatisch an.'
                 : isEn
                   ? 'Try switching the time range or clearing your search.'
                   : 'Passe den Zeitraum oder die Suchfilter an, um weitere Termine zu sehen.'}
             </p>
-            {isStaff && !isReadOnly && events.length === 0 && (
+            {calendarAvailable && events.length === 0 && (
               <button
                 type="button"
-                onClick={onCreateEvent}
+                onClick={() => openCalendar(buildCalendarHomeUrl(spaceId))}
                 className="px-4 py-2 rounded-lg bg-sl-accent hover:bg-sl-accent-hover text-xs font-semibold text-sl-accent-contrast inline-flex items-center gap-1.5"
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{isEn ? 'New Event' : 'Neuer Termin'}</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>{isEn ? 'Open Calendar' : 'Im Kalender öffnen'}</span>
               </button>
             )}
           </section>
         ) : (
           <div className="space-y-3">
-            {/* Hervorgehobene Hauptkarte (1. Termin) */}
             <FeaturedEventCard
+              spaceId={spaceId}
               event={featuredEvent}
               busy={busyRsvp}
               isReadOnly={isReadOnly}
+              calendarAvailable={calendarAvailable}
               locale={locale}
               href={resolveHref(featuredEvent.id)}
               onSelectEvent={onSelectEvent}
               onQuickRsvp={onQuickRsvp}
+              onOpenCalendar={openCalendar}
             />
 
-            {/* Weitere kompakte Terminkarten */}
             {remainingEvents.map((ev) => (
               <CompactEventCard
                 key={ev.id}
@@ -356,7 +386,6 @@ export function OverviewListView({
         )}
       </div>
 
-      {/* Rechte Sidebar: Offene Rückmeldungen */}
       <aside className="xl:sticky xl:top-4">
         <PendingResponsesCard
           events={openInvitedEvents}
@@ -370,21 +399,27 @@ export function OverviewListView({
 }
 
 function FeaturedEventCard({
+  spaceId,
   event,
   busy,
   isReadOnly,
+  calendarAvailable,
   locale,
   href,
   onSelectEvent,
   onQuickRsvp,
+  onOpenCalendar,
 }: {
+  spaceId: string;
   event: EventSummaryView;
   busy: boolean;
   isReadOnly: boolean;
+  calendarAvailable: boolean;
   locale: string;
   href: string;
   onSelectEvent: (eventId: string) => void;
   onQuickRsvp: (eventId: string, status: AttendanceStatus) => Promise<void>;
+  onOpenCalendar: (url: string) => void;
 }) {
   const isEn = locale.startsWith('en');
   const myStatus = event.myResponse?.status ?? null;
@@ -408,7 +443,6 @@ function FeaturedEventCard({
       className={`rounded-xl border ${borderHighlight} bg-sl-surface p-5 transition-colors`}
     >
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_auto] gap-5 items-center">
-        {/* Linker & mittlerer Info-Bereich */}
         <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] gap-4 items-center min-w-0">
           <div className="flex items-start gap-4 min-w-0">
             <CategoryIconBadge category={event.category} size="lg" />
@@ -458,33 +492,35 @@ function FeaturedEventCard({
                   </span>
                 </>
               )}
-              {event.attachmentCount > 0 && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="inline-flex items-center gap-1">
-                    <Paperclip className="w-3 h-3" />
-                    {event.attachmentCount}
-                  </span>
-                </>
-              )}
             </div>
           </div>
         </div>
 
-        {/* Rechter Rückmelde-Block */}
         <div className="space-y-2.5 lg:border-l lg:border-sl-border lg:pl-5 lg:min-w-[330px]">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-sl-heading">
               {isEn ? 'Your response' : 'Deine Rückmeldung'}
             </span>
-            <a
-              href={href}
-              onClick={handleNavigate}
-              className="px-2.5 py-1 rounded-md border border-sl-border bg-sl-canvas hover:border-sl-border-strong text-xs font-medium text-sl-primary hover:text-sl-heading inline-flex items-center gap-1 whitespace-nowrap transition-colors"
-            >
-              <span>{isEn ? 'Details' : 'Details'}</span>
-              <ChevronRight className="w-3.5 h-3.5" />
-            </a>
+            <div className="flex items-center gap-1.5">
+              {calendarAvailable && (
+                <button
+                  type="button"
+                  onClick={() => onOpenCalendar(buildCalendarEventUrl(spaceId, event.id))}
+                  className="px-2 py-1 rounded-md border border-sl-border bg-sl-canvas hover:border-sl-border-strong text-[11px] font-medium text-sl-muted hover:text-sl-heading inline-flex items-center gap-1 whitespace-nowrap transition-colors"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  <span>{isEn ? 'Calendar' : 'Kalender'}</span>
+                </button>
+              )}
+              <a
+                href={href}
+                onClick={handleNavigate}
+                className="px-2.5 py-1 rounded-md border border-sl-border bg-sl-canvas hover:border-sl-border-strong text-xs font-medium text-sl-primary hover:text-sl-heading inline-flex items-center gap-1 whitespace-nowrap transition-colors"
+              >
+                <span>Details</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </a>
+            </div>
           </div>
 
           {event.isInvited ? (
@@ -543,7 +579,6 @@ function CompactEventCard({
       }`}
     >
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        {/* Links: Icon + Titel + Datum */}
         <div className="flex items-center gap-3.5 min-w-0 flex-1">
           <CategoryIconBadge category={event.category} size="md" />
           <div className="min-w-0 space-y-0.5">
@@ -571,13 +606,10 @@ function CompactEventCard({
           </div>
         </div>
 
-        {/* Mitte: aktueller Status & Zusagen-Zähler */}
         <div className="flex items-center lg:flex-col lg:items-start gap-2 lg:gap-1 text-xs shrink-0 lg:min-w-[120px]">
           {statusMeta ? (
-            <span
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-medium ${statusMeta.badgeClass}`}
-            >
-              <statusMeta.Icon className="w-3 h-3" />
+            <span className={`inline-flex items-center gap-1 font-medium ${statusMeta.textClass}`}>
+              <statusMeta.Icon className="w-3.5 h-3.5" />
               {isEn ? statusMeta.labelEn : statusMeta.labelDe}
             </span>
           ) : muted ? (
@@ -595,7 +627,6 @@ function CompactEventCard({
           </span>
         </div>
 
-        {/* Rechts: 4 kompakte Status-Kacheln + Details */}
         <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 shrink-0">
           {event.isInvited && (
             <div className="sm:w-[300px]">
@@ -615,7 +646,7 @@ function CompactEventCard({
             onClick={handleNavigate}
             className="min-h-[40px] px-3 py-2 rounded-lg border border-sl-border bg-sl-canvas hover:border-sl-border-strong text-xs font-medium text-sl-primary hover:text-sl-heading inline-flex items-center justify-center gap-1 whitespace-nowrap shrink-0 transition-colors"
           >
-            <span>{isEn ? 'Details' : 'Details'}</span>
+            <span>Details</span>
             <ChevronRight className="w-3.5 h-3.5" />
           </a>
         </div>
