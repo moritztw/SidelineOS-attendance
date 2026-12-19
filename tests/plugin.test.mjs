@@ -285,6 +285,10 @@ test('Docs-as-Code-Standard: docs/01-04 mit Pflicht-YAML-Frontmatter, Logo, READ
     'utf8'
   );
   assert.match(syncWorkflow, /DOC_SLUG:\s*attendance/);
-  assert.match(syncWorkflow, /rsync -a --delete/);
+  assert.match(syncWorkflow, /\.github\/workflows\/sync-docs\.yml/);
+  assert.match(syncWorkflow, /path:\s*source/);
+  assert.match(syncWorkflow, /path:\s*target/);
+  assert.match(syncWorkflow, /rsync -a --delete export\/ "target\/content\/\$\{DOC_SLUG\}\/"/);
   assert.match(syncWorkflow, /DOCS_SYNC_TOKEN/);
+  assert.match(syncWorkflow, /git push origin HEAD:main/);
 });
