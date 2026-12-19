@@ -29,7 +29,7 @@ import { OverviewListView } from './components/OverviewListView.tsx';
 import { PersonalOverviewView } from './components/PersonalOverviewView.tsx';
 import { AttendanceSettingsPanel } from './components/SettingsPanels.tsx';
 import { StatsView } from './components/StatsView.tsx';
-import { AttendanceHomeWidget } from './components/Widgets.tsx';
+import { AttendanceEntityEmbed } from './components/Widgets.tsx';
 import { tAttendance } from './services/i18n.ts';
 import {
   buildEventDetailUrl,
@@ -46,7 +46,7 @@ import {
   type PersonalEventAttendanceItem,
 } from './types.ts';
 
-export { AttendanceEntitySlot, AttendanceHomeWidget, AttendanceSettingsPanel };
+export { AttendanceEntityEmbed, AttendanceEntitySlot, AttendanceSettingsPanel };
 
 function PersonalScopeView({ ctx }: { ctx: PluginLaufzeitKontext }) {
   const [overview, setOverview] = useState<PersonalOverviewPayload | null>(null);
@@ -508,7 +508,7 @@ function AttendanceMainView({ ctx }: { ctx: PluginLaufzeitKontext }) {
 export const plugin = definierePlugin({
   manifest: manifest as PluginManifest,
   HauptAnsicht: AttendanceMainView,
-  HomeWidget: AttendanceHomeWidget,
+  EntityEmbed: AttendanceEntityEmbed,
   EntitySlot: AttendanceEntitySlot,
   SettingsPanel: AttendanceSettingsPanel,
 });

@@ -17,7 +17,7 @@ Diese Anleitung richtet sich an Mitglieder, Spieler und Trainer (Staff) im tägl
 
 Rückmeldungen kannst du an drei Stellen mit einem Klick abgeben:
 
-1. **Start-Hub Widget (*Offene Rückmeldungen*):** Direkt nach dem Login siehst du deine nächsten unbeantworteten Termine über alle Spaces hinweg und kannst sofort mit ✓ (*Anwesend*), ? (*Unsicher*) oder ✕ (*Abwesend*) antworten.
+1. **Startseiten-Presets (*Offene Rückmeldungen* & *Status nächster Termin*):** Direkt in **Mein Bereich** oder im **Space-Hub** siehst du deine nächsten unbeantworteten Termine (`open-rsvps`, streng persönlich) mit sofortiger 1-Klick-Antwort (✓ *Anwesend*, ? *Unsicher*, ✕ *Abwesend*) sowie optional den aggregierten Stand des nächsten Bereichstermins (`next-event-status`).
 2. **Direkt im Kalender-Termin (`SidelineOS-calendar`):** In der Kalender-Kachel siehst du deinen aktuellen Status samt Zusagen-Zähler; in der Termin-Detailansicht erscheint der vollständige Bereich **Anwesenheit & Rückmeldung**.
 3. **Im Modul *Anwesenheit* (`/me` oder im Space):** Unter **Übersicht** findest du anstehende, vergangene und offene Termine inklusive Filter und Kommentarfeld.
 

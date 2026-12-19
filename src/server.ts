@@ -1,10 +1,14 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import type {
+  EntityHookKontext,
   NotificationPayload,
+  PickableEntityItem,
   PluginBackendKontext,
   PluginDbScope,
   PluginSearchResultItem,
+  ResolveEntityRequestItem,
+  ResolvedEntitySummary,
   SidelineBackendPlugin,
   SpaceRolle,
 } from '@sidelineos/plugin-sdk';
@@ -918,6 +922,275 @@ function parseSnapshotFromBody(raw: unknown, fallbackSpaceId: string): CalendarE
   };
 }
 
+function formatShortGermanDateTime(iso: string): string {
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return iso.slice(0, 16);
+  const d = new Date(ts);
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const min = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${dd}.${mm}. ${hh}:${min}`;
+}
+
+async function resolveOpenRsvpsPreset(
+  req: ResolveEntityRequestItem,
+  ctx: EntityHookKontext
+): Promise<ResolvedEntitySummary> {
+  const effectiveSubjectMode = req.subjectMode ?? req.config?.subjectMode ?? 'viewer';
+  const requestedSubjectUser = req.subjectUserUuid ?? req.config?.subjectUserUuid ?? null;
+
+  // Strikte Datenschutzregel: Offene Rückmeldungen dürfen nur für den Betrachter selbst aufgelöst werden.
+  if (
+    effectiveSubjectMode !== 'viewer' ||
+    (requestedSubjectUser && requestedSubjectUser !== ctx.user.uuid)
+  ) {
+    return {
+      uri: req.uri,
+      pluginId: ctx.pluginId,
+      entityType: req.entityType,
+      id: req.id,
+      kind: 'preset',
+      accessible: false,
+      title: 'Geschützter Inhalt',
+      unavailableReason: 'FORBIDDEN',
+    };
+  }
+
+  const isSpaceScope = ctx.activeScope.type === 'space' && Boolean(ctx.space?.id);
+  const allowedSpaceIds = isSpaceScope && ctx.space
+    ? [ctx.space.id]
+    : ctx.memberSpaces.map((s) => s.spaceId).filter(Boolean);
+
+  if (allowedSpaceIds.length === 0) {
+    return {
+      uri: req.uri,
+      pluginId: ctx.pluginId,
+      entityType: 'preset',
+      id: 'open-rsvps',
+      kind: 'preset',
+      accessible: true,
+      title: 'Offene Rückmeldungen',
+      subtitle: 'Alle Rückmeldungen erledigt',
+      badge: '0 offen',
+      icon: 'clipboard-check',
+      routeSegment: 'overview',
+      supportedModes: ['card', 'embed'],
+      summaryFields: [{ label: 'Status', value: 'Keine offenen Einladungen' }],
+    };
+  }
+
+  const cutoffIso = new Date(Date.now() - 3600_000).toISOString();
+  const [eventsRes, respRes] = await Promise.all([
+    ctx.db.query<Record<string, unknown>>(
+      `SELECT event_id, space_id, title, starts_at, ends_at, event_status, target_all, invited_user_uuids_json, updated_at
+       FROM mod_attendance_event_links
+       WHERE space_id = ANY($1)
+         AND ends_at >= $2
+         AND event_status <> 'CANCELLED'
+       ORDER BY starts_at ASC
+       LIMIT 100`,
+      [allowedSpaceIds, cutoffIso]
+    ),
+    ctx.db.query<Record<string, unknown>>(
+      `SELECT event_id, space_id, status
+       FROM mod_attendance_responses
+       WHERE space_id = ANY($1)
+         AND user_uuid = $2`,
+      [allowedSpaceIds, ctx.user.uuid]
+    ),
+  ]);
+
+  const respondedKeys = new Set(
+    respRes.rows.map((r) => `${String(r.space_id)}::${String(r.event_id)}`)
+  );
+  const spaceNameMap = new Map(ctx.memberSpaces.map((s) => [s.spaceId, s.name]));
+  if (ctx.space) {
+    spaceNameMap.set(ctx.space.id, ctx.space.name);
+  }
+
+  const openEvents = eventsRes.rows.filter((row) => {
+    const spaceId = String(row.space_id);
+    const eventId = String(row.event_id);
+    if (respondedKeys.has(`${spaceId}::${eventId}`)) return false;
+    const invited = parseJsonArray<string>(row.invited_user_uuids_json);
+    const isInvited = invited.length > 0 ? invited.includes(ctx.user.uuid) : Boolean(row.target_all);
+    return isInvited;
+  });
+
+  const summaryFields: Array<{ label: string; value: string }> =
+    openEvents.length === 0
+      ? [{ label: 'Status', value: 'Alle Rückmeldungen erledigt' }]
+      : openEvents.slice(0, 6).map((row) => {
+          const spaceLabel = !isSpaceScope ? spaceNameMap.get(String(row.space_id)) : undefined;
+          const title = String(row.title ?? 'Termin');
+          return {
+            label: formatShortGermanDateTime(toIsoString(row.starts_at)),
+            value: spaceLabel ? `${title} (${spaceLabel})` : title,
+          };
+        });
+
+  const subtitle =
+    openEvents.length === 0
+      ? isSpaceScope && ctx.space
+        ? `Alle erledigt · ${ctx.space.name}`
+        : 'Alle Rückmeldungen erledigt'
+      : isSpaceScope && ctx.space
+        ? `${openEvents.length} offen · ${ctx.space.name}`
+        : `${openEvents.length} offene Rückmeldungen über deine Bereiche`;
+
+  return {
+    uri: req.uri,
+    pluginId: ctx.pluginId,
+    entityType: 'preset',
+    id: 'open-rsvps',
+    kind: 'preset',
+    accessible: true,
+    title: 'Offene Rückmeldungen',
+    subtitle,
+    badge: openEvents.length === 0 ? 'Erledigt' : `${openEvents.length} offen`,
+    icon: 'clipboard-check',
+    accentColor: ctx.space?.accentColor,
+    summaryFields,
+    routeSegment: 'overview',
+    supportedModes: ['card', 'embed'],
+    updatedAt: openEvents[0]?.updated_at ? toIsoString(openEvents[0].updated_at) : undefined,
+  };
+}
+
+async function resolveNextEventStatusPreset(
+  req: ResolveEntityRequestItem,
+  ctx: EntityHookKontext
+): Promise<ResolvedEntitySummary> {
+  const effectiveSubjectMode = req.subjectMode ?? req.config?.subjectMode ?? 'space';
+
+  if (!ctx.space?.id || !ctx.effectiveRole || effectiveSubjectMode !== 'space') {
+    return {
+      uri: req.uri,
+      pluginId: ctx.pluginId,
+      entityType: req.entityType,
+      id: req.id,
+      kind: 'preset',
+      accessible: false,
+      title: 'Geschützter Inhalt',
+      unavailableReason: 'FORBIDDEN',
+    };
+  }
+
+  const cutoffIso = new Date(Date.now() - 3600_000).toISOString();
+  const eventRes = await ctx.db.query<Record<string, unknown>>(
+    `SELECT event_id, space_id, title, location, starts_at, ends_at, event_status, invited_user_uuids_json, updated_at
+     FROM mod_attendance_event_links
+     WHERE space_id = $1
+       AND ends_at >= $2
+       AND event_status <> 'CANCELLED'
+     ORDER BY starts_at ASC
+     LIMIT 1`,
+    [ctx.space.id, cutoffIso]
+  );
+
+  const nextRow = eventRes.rows[0];
+  if (!nextRow) {
+    return {
+      uri: req.uri,
+      pluginId: ctx.pluginId,
+      entityType: 'preset',
+      id: 'next-event-status',
+      kind: 'preset',
+      accessible: true,
+      title: 'Status nächster Termin',
+      subtitle: `Kein anstehender Termin · ${ctx.space.name}`,
+      badge: 'Keine Termine',
+      icon: 'activity',
+      accentColor: ctx.space.accentColor,
+      summaryFields: [{ label: 'Hinweis', value: 'Aktuell keine anstehenden Termine im Bereich' }],
+      routeSegment: 'overview',
+      supportedModes: ['card', 'embed'],
+    };
+  }
+
+  const eventId = String(nextRow.event_id);
+  const invited = parseJsonArray<string>(nextRow.invited_user_uuids_json);
+  const respRes = await ctx.db.query<Record<string, unknown>>(
+    `SELECT user_uuid, status
+     FROM mod_attendance_responses
+     WHERE space_id = $1
+       AND event_id = $2`,
+    [ctx.space.id, eventId]
+  );
+
+  let present = 0;
+  let inactive = 0;
+  let uncertain = 0;
+  let absent = 0;
+  const respondedUsers = new Set<string>();
+  for (const r of respRes.rows) {
+    const status = String(r.status);
+    respondedUsers.add(String(r.user_uuid));
+    if (status === 'PRESENT') present += 1;
+    else if (status === 'INACTIVE') inactive += 1;
+    else if (status === 'UNCERTAIN') uncertain += 1;
+    else if (status === 'ABSENT') absent += 1;
+  }
+
+  const invitedCount = Math.max(invited.length, respondedUsers.size);
+  const openCount =
+    invited.length > 0
+      ? invited.filter((u) => !respondedUsers.has(u)).length
+      : Math.max(0, invitedCount - respondedUsers.size);
+
+  const title = String(nextRow.title ?? 'Nächster Termin');
+  const loc = String(nextRow.location ?? '').trim();
+  const dateLabel = formatShortGermanDateTime(toIsoString(nextRow.starts_at));
+
+  return {
+    uri: req.uri,
+    pluginId: ctx.pluginId,
+    entityType: 'preset',
+    id: 'next-event-status',
+    kind: 'preset',
+    accessible: true,
+    title,
+    subtitle: [dateLabel, loc, ctx.space.name].filter(Boolean).join(' · '),
+    badge: invitedCount > 0 ? `${present}/${invitedCount} dabei` : `${present} dabei`,
+    icon: 'activity',
+    accentColor: ctx.space.accentColor,
+    summaryFields: [
+      { label: 'Anwesend', value: String(present) },
+      { label: 'Inaktiv', value: String(inactive) },
+      { label: 'Unsicher', value: String(uncertain) },
+      { label: 'Abgesagt', value: String(absent) },
+      { label: 'Offen', value: String(openCount) },
+      { label: 'Eingeladen', value: String(invitedCount) },
+    ],
+    routeSegment: 'overview',
+    supportedModes: ['card', 'embed'],
+    updatedAt: nextRow.updated_at ? toIsoString(nextRow.updated_at) : undefined,
+  };
+}
+
+async function resolveSingleAttendanceEntity(
+  req: ResolveEntityRequestItem,
+  ctx: EntityHookKontext
+): Promise<ResolvedEntitySummary> {
+  if (req.entityType === 'preset' && req.id === 'open-rsvps') {
+    return resolveOpenRsvpsPreset(req, ctx);
+  }
+  if (req.entityType === 'preset' && req.id === 'next-event-status') {
+    return resolveNextEventStatusPreset(req, ctx);
+  }
+  return {
+    uri: req.uri,
+    pluginId: ctx.pluginId,
+    entityType: req.entityType,
+    id: req.id,
+    kind: req.entityType === 'preset' ? 'preset' : 'item',
+    accessible: false,
+    title: 'Nicht gefunden',
+    unavailableReason: 'NOT_FOUND',
+  };
+}
+
 export const backendPlugin: SidelineBackendPlugin = {
   manifest: manifest as SidelineBackendPlugin['manifest'],
   migrations: [
@@ -1004,6 +1277,78 @@ export const backendPlugin: SidelineBackendPlugin = {
     }
 
     return items.slice(0, 10);
+  },
+
+  /**
+   * Speist den globalen Core-Entity-Picker (`GET /api/v3/entities/pick`) mit den
+   * verfügbaren dynamischen Anwesenheits-Presets im aktiven Scope.
+   */
+  async listPickableEntities(params, ctx): Promise<readonly PickableEntityItem[]> {
+    if (params.entityType && params.entityType !== 'preset') {
+      return [];
+    }
+
+    const limit = Math.max(1, Math.min(50, Math.floor(params.limit || 20)));
+    const q = params.query.trim().toLowerCase();
+    const isSpaceScope = ctx.activeScope.type === 'space' && Boolean(ctx.space?.id);
+
+    const presets: PickableEntityItem[] = [
+      {
+        uri: `sideline://${ctx.pluginId}/preset/open-rsvps`,
+        pluginId: ctx.pluginId,
+        entityType: 'preset',
+        id: 'open-rsvps',
+        kind: 'preset',
+        title: 'Offene Rückmeldungen',
+        subtitle: isSpaceScope
+          ? `Deine offenen Zu-/Absagen in ${ctx.space?.name ?? 'diesem Bereich'}`
+          : 'Deine offenen Zu-/Absagen über alle Bereiche',
+        badge: 'Persönlich',
+        icon: 'clipboard-check',
+        spaceId: ctx.space?.id ?? null,
+      },
+    ];
+
+    if (isSpaceScope && ctx.space) {
+      presets.push({
+        uri: `sideline://${ctx.pluginId}/preset/next-event-status`,
+        pluginId: ctx.pluginId,
+        entityType: 'preset',
+        id: 'next-event-status',
+        kind: 'preset',
+        title: 'Status nächster Termin',
+        subtitle: `Aggregierte Zu-/Absagen für den nächsten Termin in ${ctx.space.name}`,
+        badge: 'Bereich',
+        icon: 'activity',
+        spaceId: ctx.space.id,
+      });
+    }
+
+    const filtered = q
+      ? presets.filter(
+          (item) =>
+            item.title.toLowerCase().includes(q) ||
+            (item.subtitle ?? '').toLowerCase().includes(q) ||
+            item.id.toLowerCase().includes(q)
+        )
+      : presets;
+
+    return filtered.slice(0, limit);
+  },
+
+  /**
+   * Batch-Auflösung (max. 50 URIs) für Web-UI, Startseiten-Pins & Mobile-Clients.
+   * Erzwingt strikte Bezugskontext- und Zugriffsregeln (`viewer` vs. `space`).
+   */
+  async resolveEntities(params, ctx): Promise<readonly ResolvedEntitySummary[]> {
+    const requests = params.requests.slice(0, 50);
+    const results: ResolvedEntitySummary[] = [];
+
+    for (const req of requests) {
+      results.push(await resolveSingleAttendanceEntity(req, ctx));
+    }
+
+    return results;
   },
 
   async handleRequest(req, ctx) {

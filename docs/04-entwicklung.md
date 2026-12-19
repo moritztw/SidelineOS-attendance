@@ -30,14 +30,14 @@ npm run dev
 ## 2. Architektur & Verzeichnisstruktur
 
 ```text
-├── plugin.json                        # SDK v3.0 Manifest (scopes, widgets, entitySlots, settingsPanels)
+├── plugin.json                        # SDK v3.0 Manifest (scopes, entities-Presets, entitySlots mit region, settingsPanels)
 ├── migrations/
 │   ├── 001_init.sql                   # Basis-Tabellen
 │   ├── 002_sdk_v2.sql                 # Gruppen, Saisons, Roster-Cache
 │   └── 003_sdk_v3_unified_spaces.sql  # Unified Spaces (space_id), entity_uri & mod_attendance_event_links
 ├── src/
-│   ├── client.tsx                     # definierePlugin (HauptAnsicht, HomeWidget, EntitySlot, SettingsPanel)
-│   ├── server.ts                      # definiereBackendPlugin (Migrations, handleRequest, searchEntities)
+│   ├── client.tsx                     # definierePlugin (HauptAnsicht, EntityEmbed, EntitySlot, SettingsPanel)
+│   ├── server.ts                      # SidelineBackendPlugin (Migrations, handleRequest, searchEntities, listPickableEntities, resolveEntities)
 │   ├── types.ts                       # Gemeinsame Domänentypen & URI-Helfer
 │   ├── api/
 │   │   ├── attendanceApi.ts           # SDK v3 API-Client inkl. 25ms-Coalescing-Batcher für Badges
@@ -98,12 +98,23 @@ Zentrale Tabellen nach Migration `003_sdk_v3_unified_spaces.sql`:
 | `POST` / `PUT` | `/seasons`, `/seasons/:key/activate` | Verwaltet Saisons. |
 | `POST` | `/roster-sync`, `/reminders/dispatch` | Aktualisiert Kader-Cache / versendet fällige Erinnerungen. |
 
-## 5. Cross-Plugin-Schnittstellen & SDK-Hooks
+## 5. Cross-Plugin-Schnittstellen & SDK-Hooks (2-Säulen-Entity-System)
 
-### Calendar Entity-Slots (`SidelineOS-calendar`)
+### Säule 1: Dynamische Presets & Universal-Embeds (`ui:entity-embed`)
 
-- **`calendar.event.detail.sidebar`** (`placement: "tab"`): Dockt im Kalender-Termindetail an `sideline://calendar/event/:id` an und bietet 4-Status-RSVP, Kommentar, Teilnehmerliste, Staff-Regel-Editor, Live-Check-In und `pdfme`-Export.
-- **`calendar.event.card.badges`** (`placement: "card"`): Zeigt den kompakten Status-Indikator und Zusagen-Zähler direkt in Kalender-Kacheln. Der Client bündelt parallele Badge-Aufrufe innerhalb eines **25-ms-Fensters** in genau einen `POST /entities/summary`-Request (kein N+1).
+`plugin.json` deklariert zwei dynamische Presets unter `manifest.entities[]` (ohne Legacy-`widgets[]`, duplikatfrei für Mein Bereich, Space-Hub & Mobile):
+
+- **`sideline://attendance/preset/open-rsvps`** (`scopes: ["user", "space"]`, `defaultPinned: true`, `allowedSubjectModes: ["viewer"]`): Persönliche offene Rückmeldungen mit 1-Klick-Zu-/Absage (`card` & `embed`). `resolveEntities` verweigert fremde Bezugskontexte strikt mit `FORBIDDEN`.
+- **`sideline://attendance/preset/next-event-status`** (`scopes: ["space"]`, `defaultPinned: false`, `allowedSubjectModes: ["space"]`): Aggregierte Zusagen, Unsicherheiten, Absagen und offene Rückmeldungen des nächsten Bereichstermins (keine personenbezogenen Einzelstatus, sicher auch bei `responseVisibility: "STAFF_ONLY"`).
+
+Backend-Hooks auf `SidelineBackendPlugin`:
+- **`listPickableEntities(params, ctx)`:** Liefert die im aktiven Scope zulässigen Presets für den Core-Entity-Picker (`GET /api/v3/entities/pick`).
+- **`resolveEntities(params, ctx)`:** Batch-Auflösung (max. 50 URIs) inkl. Mobile-ready `summaryFields` und strikten Bezugskontext-Prüfungen (`POST /api/v3/entities/resolve`).
+
+### Säule 2: Calendar Entity-Slots (`SidelineOS-calendar`, `ui:entity-slot`)
+
+- **`calendar.event.detail.sidebar`** (`region: "sidebar"`, `placement: "card"`): Dockt im Kalender-Termindetail an `sideline://calendar/event/:id` an und bietet 4-Status-RSVP, Kommentar, Teilnehmerliste, Staff-Regel-Editor, Live-Check-In und `pdfme`-Export.
+- **`calendar.event.card.badges`** (`region: "badge"`, `placement: "card"`): Zeigt den kompakten Status-Indikator und Zusagen-Zähler horizontal in Kalender-Kacheln. Der Client bündelt parallele Badge-Aufrufe innerhalb eines **25-ms-Fensters** in genau einen `POST /entities/summary`-Request (kein N+1).
 
 ### pdfme Export-API (`SidelineOS-pdfme`)
 

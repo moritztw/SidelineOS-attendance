@@ -31,14 +31,14 @@ Seit **SDK v3.0 (`v3.0.0`)** folgt das Plugin strikt dem **Single-Responsibility
 - **Langzeitabwesenheiten:** Urlaubs-, Verletzungs- oder Privatzeiträume setzen anstehende eingeladene Termine automatisch auf *Abwesend* (ohne manuelle Einzel-Overrides zu überschreiben).
 - **Live-Check-In (Opt-In):** Touch-optimierter Soll-/Ist-Abgleich auf dem Platz inklusive Abweichungs-Hinweisen.
 - **Statistiken & Exporte:** Quoten auf Basis tatsächlich eingeladener Termine, gruppiert nach Tags/Gruppen und Positionen, inklusive CSV- und optionalem `pdfme`-Export.
-- **Persönliche Übersicht (`/me`) & Start-Hub-Widget:** Aggregiert alle offenen Rückmeldungen aus allen Spaces des Nutzers mit 1-Klick-Zu-/Absage.
+- **Persönliche Übersicht (`/me`) & Startseiten-Presets (`EntityEmbed`):** Aggregiert offene Rückmeldungen (`open-rsvps`, streng persönlich) sowie den aggregierten Rückmeldestand des nächsten Bereichstermins (`next-event-status`) direkt für *Mein Bereich*, *Space-Hub* und Mobile-Clients.
 
 ## Unterstützte Scopes
 
 | Scope | Beschreibung |
 |---|---|
-| `user` (`/me`) | Persönliche, space-übergreifende Übersicht aller anstehenden Termine & offenen Rückmeldungen sowie das Start-Hub-Widget `open-rsvps`. |
-| `space` | Space-bezogene Übersicht, Langzeitabwesenheiten, Live-Check-In, Saison-Statistiken, Event-Details und Space-Einstellungen. |
+| `user` (`/me`) | Persönliche, bereichsübergreifende Übersicht aller anstehenden Termine & offenen Rückmeldungen sowie das anheftbare Preset `open-rsvps` (`viewer`). |
+| `space` | Bereichsbezogene Übersicht, Langzeitabwesenheiten, Live-Check-In, Saison-Statistiken, Event-Details, Space-Einstellungen sowie die Presets `open-rsvps` (`viewer`) und `next-event-status` (`space`). |
 
 ## Voraussetzungen
 

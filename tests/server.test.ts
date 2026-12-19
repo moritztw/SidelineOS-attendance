@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type {
+  EntityHookKontext,
   MemberSpaceSummary,
   NotificationPayload,
   PluginBackendKontext,
@@ -241,6 +242,47 @@ function createMockDb(): PluginDbScope {
         const row = tables.eventLinks.get(String(params[0]));
         const matched = row && row.space_id === params[1] ? [row] : [];
         return { rows: matched as T[], rowCount: matched.length };
+      }
+      if (s.startsWith('SELECT event_id, space_id, title, starts_at, ends_at, event_status, target_all, invited_user_uuids_json, updated_at FROM mod_attendance_event_links')) {
+        const allowedSpaces = params[0] as string[];
+        const cutoffMs = Date.parse(String(params[1]));
+        const rows = Array.from(tables.eventLinks.values())
+          .filter(
+            (r) =>
+              allowedSpaces.includes(String(r.space_id)) &&
+              Date.parse(String(r.ends_at)) >= cutoffMs &&
+              String(r.event_status) !== 'CANCELLED'
+          )
+          .sort((a, b) => String(a.starts_at).localeCompare(String(b.starts_at)));
+        return { rows: rows as T[], rowCount: rows.length };
+      }
+      if (s.startsWith('SELECT event_id, space_id, title, location, starts_at, ends_at, event_status, invited_user_uuids_json, updated_at FROM mod_attendance_event_links')) {
+        const cutoffMs = Date.parse(String(params[1]));
+        const rows = Array.from(tables.eventLinks.values())
+          .filter(
+            (r) =>
+              r.space_id === params[0] &&
+              Date.parse(String(r.ends_at)) >= cutoffMs &&
+              String(r.event_status) !== 'CANCELLED'
+          )
+          .sort((a, b) => String(a.starts_at).localeCompare(String(b.starts_at)))
+          .slice(0, 1);
+        return { rows: rows as T[], rowCount: rows.length };
+      }
+      if (s.startsWith('SELECT event_id, space_id, status FROM mod_attendance_responses WHERE space_id = ANY($1)')) {
+        const allowedSpaces = params[0] as string[];
+        const rows = Array.from(tables.responses.values()).filter(
+          (r) =>
+            allowedSpaces.includes(String(r.space_id ?? r.team_id)) &&
+            r.user_uuid === params[1]
+        );
+        return { rows: rows as T[], rowCount: rows.length };
+      }
+      if (s.startsWith('SELECT user_uuid, status FROM mod_attendance_responses WHERE space_id = $1 AND event_id = $2')) {
+        const rows = Array.from(tables.responses.values()).filter(
+          (r) => (r.space_id === params[0] || r.team_id === params[0]) && r.event_id === params[1]
+        );
+        return { rows: rows as T[], rowCount: rows.length };
       }
       if (s.startsWith('SELECT * FROM mod_attendance_event_links WHERE space_id = $1 AND event_id = ANY($2)')) {
         const ids = params[1] as string[];
@@ -890,4 +932,202 @@ test('SDK v3.0 User-Scope (/me/overview) & Globale Suche (searchEntities)', asyn
   );
   assert.equal(pdfMetricRes.status, 200);
   assert.ok(metrics.some((m) => m.key === 'attendance.pdfme_exported'));
+});
+
+test('SDK v3.0 Entity-/Preset-System: listPickableEntities & resolveEntities inkl. Datenschutz-Guards', async () => {
+  const db = createMockDb();
+  const sent: NotificationPayload[] = [];
+  const metrics: Array<{ key: string; amount: number }> = [];
+
+  const adminCtx = createCtx(db, 'SPACE_ADMIN', 'u-admin', sent, metrics, { spaceId: 'sp-1' });
+  const playerCtx = createCtx(db, 'MEMBER', 'u-player-1', sent, metrics, { spaceId: 'sp-1' });
+
+  // Roster & anstehenden Termin anlegen + 1 Rückmeldung von u-admin abgeben (u-player-1 bleibt offen)
+  await backendPlugin.handleRequest!(
+    {
+      method: 'POST',
+      path: '/roster-sync',
+      scope: 'space',
+      params: {},
+      query: {},
+      body: {
+        members: [
+          { userUuid: 'u-admin', vollerName: 'Coach Admin', benutzername: 'admin', rolle: 'SPACE_ADMIN', status: 'ACTIVE' },
+          { userUuid: 'u-player-1', vollerName: 'Player Eins', benutzername: 'p1', rolle: 'MEMBER', status: 'ACTIVE' },
+        ],
+      },
+    },
+    adminCtx
+  );
+
+  await backendPlugin.handleRequest!(
+    {
+      method: 'POST',
+      path: '/events/sync',
+      scope: 'space',
+      params: {},
+      query: {},
+      body: {
+        events: [
+          {
+            eventId: 'ev-next-1',
+            title: 'Abschlusstraining',
+            category: 'TRAINING',
+            location: 'Platz 2',
+            startsAt: new Date(Date.now() + 18 * 3_600_000).toISOString(),
+            endsAt: new Date(Date.now() + 20 * 3_600_000).toISOString(),
+          },
+        ],
+      },
+    },
+    adminCtx
+  );
+
+  await backendPlugin.handleRequest!(
+    {
+      method: 'PUT',
+      path: '/entities/ev-next-1/rsvp',
+      scope: 'space',
+      params: {},
+      query: {},
+      body: { status: 'PRESENT', comment: 'Bin da' },
+    },
+    adminCtx
+  );
+
+  const userEntityCtx: EntityHookKontext = {
+    pluginId: 'attendance',
+    manifest: backendPlugin.manifest,
+    db,
+    user: playerCtx.user,
+    activeScope: { type: 'user' },
+    space: null,
+    effectiveRole: null,
+    userTags: [],
+    memberSpaces: [
+      {
+        spaceId: 'sp-1',
+        parentSpaceId: null,
+        rootSpaceId: 'sp-1',
+        depth: 0,
+        slug: 'seniors',
+        name: 'Seniors',
+        kind: 'team',
+        accentColor: '#38bdf8',
+        status: 'ACTIVE',
+        effectiveRole: 'MEMBER',
+        tags: [],
+      },
+    ],
+  };
+
+  const spaceEntityCtx: EntityHookKontext = {
+    pluginId: 'attendance',
+    manifest: backendPlugin.manifest,
+    db,
+    user: playerCtx.user,
+    activeScope: { type: 'space', spaceId: 'sp-1' },
+    space: playerCtx.space,
+    effectiveRole: 'MEMBER',
+    userTags: [],
+    memberSpaces: userEntityCtx.memberSpaces,
+  };
+
+  // 1. listPickableEntities: im User-Scope nur open-rsvps, im Space-Scope beide Presets
+  const userPickable = await backendPlugin.listPickableEntities!(
+    { query: '', limit: 10 },
+    userEntityCtx
+  );
+  assert.deepEqual(
+    userPickable.map((p) => p.id),
+    ['open-rsvps']
+  );
+
+  const spacePickable = await backendPlugin.listPickableEntities!(
+    { query: '', limit: 10 },
+    spaceEntityCtx
+  );
+  assert.deepEqual(
+    spacePickable.map((p) => p.id),
+    ['open-rsvps', 'next-event-status']
+  );
+
+  const filteredNonPreset = await backendPlugin.listPickableEntities!(
+    { query: '', entityType: 'event', limit: 10 },
+    spaceEntityCtx
+  );
+  assert.equal(filteredNonPreset.length, 0);
+
+  // 2. resolveEntities: open-rsvps (viewer) liefert offenes Training für u-player-1
+  const resolved = await backendPlugin.resolveEntities!(
+    {
+      requests: [
+        {
+          uri: 'sideline://attendance/preset/open-rsvps',
+          entityType: 'preset',
+          id: 'open-rsvps',
+          subjectMode: 'viewer',
+        },
+        {
+          uri: 'sideline://attendance/preset/open-rsvps',
+          entityType: 'preset',
+          id: 'open-rsvps',
+          subjectMode: 'member',
+          subjectUserUuid: 'u-admin',
+        },
+        {
+          uri: 'sideline://attendance/preset/next-event-status',
+          entityType: 'preset',
+          id: 'next-event-status',
+          subjectMode: 'space',
+        },
+        {
+          uri: 'sideline://attendance/preset/unknown-preset',
+          entityType: 'preset',
+          id: 'unknown-preset',
+        },
+      ],
+    },
+    spaceEntityCtx
+  );
+
+  assert.equal(resolved.length, 4);
+
+  // open-rsvps (viewer) -> 1 offen (Abschlusstraining)
+  assert.equal(resolved[0].accessible, true);
+  assert.equal(resolved[0].badge, '1 offen');
+  assert.ok(resolved[0].summaryFields?.some((f) => f.value.includes('Abschlusstraining')));
+
+  // open-rsvps mit fremdem subjectMode/User -> FORBIDDEN (kein Datenschutz-Leak)
+  assert.equal(resolved[1].accessible, false);
+  assert.equal(resolved[1].unavailableReason, 'FORBIDDEN');
+
+  // next-event-status (space) -> aggregierte Zähler (1 dabei, 1 offen, 2 eingeladen)
+  assert.equal(resolved[2].accessible, true);
+  assert.equal(resolved[2].title, 'Abschlusstraining');
+  assert.equal(resolved[2].badge, '1/2 dabei');
+  assert.equal(resolved[2].summaryFields?.find((f) => f.label === 'Anwesend')?.value, '1');
+  assert.equal(resolved[2].summaryFields?.find((f) => f.label === 'Offen')?.value, '1');
+  assert.equal(resolved[2].summaryFields?.find((f) => f.label === 'Eingeladen')?.value, '2');
+
+  // unbekanntes Preset -> NOT_FOUND
+  assert.equal(resolved[3].accessible, false);
+  assert.equal(resolved[3].unavailableReason, 'NOT_FOUND');
+
+  // next-event-status im User-Scope (ohne Space) -> FORBIDDEN
+  const nextInUserScope = await backendPlugin.resolveEntities!(
+    {
+      requests: [
+        {
+          uri: 'sideline://attendance/preset/next-event-status',
+          entityType: 'preset',
+          id: 'next-event-status',
+          subjectMode: 'space',
+        },
+      ],
+    },
+    userEntityCtx
+  );
+  assert.equal(nextInUserScope[0].accessible, false);
+  assert.equal(nextInUserScope[0].unavailableReason, 'FORBIDDEN');
 });

@@ -222,8 +222,8 @@ function renderIndexHtml(manifest, files) {
             <div class="meta-val">${escapeHtml(manifest.catalogCategory || 'organisation')} · ${escapeHtml((manifest.navigation?.scopes || []).join(', '))}</div>
           </div>
           <div class="meta-item">
-            <div class="meta-label">Widgets / Entity-Slots</div>
-            <div class="meta-val">${escapeHtml((manifest.widgets || []).map((w) => w.id).join(', ') || '—')} · ${escapeHtml((manifest.entitySlots || []).length)} Slot(s)</div>
+            <div class="meta-label">Presets / Entity-Slots</div>
+            <div class="meta-val">${escapeHtml((manifest.entities || []).map((e) => e.presetId || e.type).join(', ') || '—')} · ${escapeHtml((manifest.entitySlots || []).length)} Slot(s)</div>
           </div>
         </div>
         <div class="badges">${permissionsHtml}</div>

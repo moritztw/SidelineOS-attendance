@@ -34,6 +34,8 @@ const GUELTIGE_V3_PERMISSIONS = new Set([
   'ui:home-widget',
   'ui:profile-tab',
   'ui:entity-slot',
+  'ui:entity-embed',
+  'entities:data-export',
   'ui:account-panel',
   'ui:space-panel',
   'ui:system-panel',
@@ -74,10 +76,11 @@ test('plugin.json erfüllt alle SDK v3.0 Validierungsregeln von SidelineOS-Core'
   }
   assert.ok(manifest.permissions.includes('db:plugin-schema'));
   assert.ok(manifest.permissions.includes('metrics:emit'));
-  assert.ok(manifest.permissions.includes('ui:home-widget'));
+  assert.ok(manifest.permissions.includes('ui:entity-embed'));
   assert.ok(manifest.permissions.includes('ui:entity-slot'));
   assert.ok(manifest.permissions.includes('ui:account-panel'));
   assert.ok(manifest.permissions.includes('ui:space-panel'));
+  assert.equal(manifest.permissions.includes('ui:home-widget'), false);
   assert.equal(manifest.permissions.includes('storage:team-rw'), false);
 
   // Scopes & Navigation
@@ -96,12 +99,31 @@ test('plugin.json erfüllt alle SDK v3.0 Validierungsregeln von SidelineOS-Core'
   assert.equal(manifest.navigation.settingsPanels[0].target, 'account');
   assert.equal(manifest.navigation.settingsPanels[1].target, 'space');
 
-  // HomeWidget & Calendar Entity-Slots
-  assert.ok(Array.isArray(manifest.widgets));
-  assert.ok(manifest.widgets.some((w) => w.id === 'open-rsvps'));
+  // Säule 1: Dynamische Presets (keine Legacy-Widgets)
+  assert.equal(manifest.widgets, undefined);
+  assert.ok(Array.isArray(manifest.entities));
+  const openRsvpsPreset = manifest.entities.find(
+    (e) => e.kind === 'preset' && e.presetId === 'open-rsvps'
+  );
+  assert.ok(openRsvpsPreset);
+  assert.deepEqual(openRsvpsPreset.allowedSubjectModes, ['viewer']);
+  assert.equal(openRsvpsPreset.defaultSubjectMode, 'viewer');
+  assert.deepEqual(openRsvpsPreset.scopes, ['user', 'space']);
+
+  const nextEventPreset = manifest.entities.find(
+    (e) => e.kind === 'preset' && e.presetId === 'next-event-status'
+  );
+  assert.ok(nextEventPreset);
+  assert.deepEqual(nextEventPreset.allowedSubjectModes, ['space']);
+  assert.equal(nextEventPreset.defaultSubjectMode, 'space');
+  assert.deepEqual(nextEventPreset.scopes, ['space']);
+
+  // Säule 2: Calendar Entity-Slots mit expliziter Region
   assert.ok(Array.isArray(manifest.entitySlots));
-  assert.ok(manifest.entitySlots.some((s) => s.id === 'calendar.event.detail.sidebar'));
-  assert.ok(manifest.entitySlots.some((s) => s.id === 'calendar.event.card.badges'));
+  const sidebarSlot = manifest.entitySlots.find((s) => s.id === 'calendar.event.detail.sidebar');
+  const badgeSlot = manifest.entitySlots.find((s) => s.id === 'calendar.event.card.badges');
+  assert.equal(sidebarSlot?.region, 'sidebar');
+  assert.equal(badgeSlot?.region, 'badge');
 });
 
 test('dist/client.js ist ein gültiges SDK v3.0 ESM-Bundle mit ImportMap-Externals und sl-Tokens', async () => {
@@ -109,7 +131,7 @@ test('dist/client.js ist ein gültiges SDK v3.0 ESM-Bundle mit ImportMap-Externa
   assert.match(bundleCode, /from\s+["']@sidelineos\/plugin-sdk["']/);
   assert.match(bundleCode, /definierePlugin/);
   assert.match(bundleCode, /HauptAnsicht/);
-  assert.match(bundleCode, /HomeWidget/);
+  assert.match(bundleCode, /EntityEmbed/);
   assert.match(bundleCode, /EntitySlot/);
   assert.match(bundleCode, /SettingsPanel/);
   assert.match(bundleCode, /from\s+["']react\/jsx-runtime["']/);
@@ -140,10 +162,16 @@ test('src/sdk.d.ts bildet die vollständigen SDK v3.0 Typdefinitionen ab', async
   assert.match(sdkTypes, /type SpaceRolle = 'SPACE_ADMIN' \| 'STAFF' \| 'MEMBER' \| 'GUEST'/);
   assert.match(sdkTypes, /type SpaceStatus = 'ACTIVE' \| 'ARCHIVED' \| 'LOCKED'/);
   assert.match(sdkTypes, /interface PluginEntitySlotProps/);
-  assert.match(sdkTypes, /interface PluginHomeWidgetProps/);
+  assert.match(sdkTypes, /interface PluginEntityEmbedProps/);
+  assert.match(sdkTypes, /interface PluginEntityDef/);
+  assert.match(sdkTypes, /interface ResolvedEntitySummary/);
+  assert.match(sdkTypes, /interface PickableEntityItem/);
+  assert.match(sdkTypes, /type PluginEntitySlotRegion/);
   assert.match(sdkTypes, /interface PluginMetricsScope/);
   assert.match(sdkTypes, /interface PluginSearchResultItem/);
   assert.match(sdkTypes, /searchEntities\?:/);
+  assert.match(sdkTypes, /listPickableEntities\?:/);
+  assert.match(sdkTypes, /resolveEntities\?:/);
 });
 
 test('dist/client.css kapselt alle Styles strikt in .sl-attendance-scope mit Core-CSS-Variablen', async () => {
@@ -165,6 +193,8 @@ test('dist/server.js ist ein gültiges SDK v3.0 ESM-Backend-Modul', async () => 
   assert.match(serverCode, /SPACE_ARCHIVED/);
   assert.match(serverCode, /SPACE_GUEST_READ_ONLY/);
   assert.match(serverCode, /searchEntities/);
+  assert.match(serverCode, /listPickableEntities/);
+  assert.match(serverCode, /resolveEntities/);
   assert.match(serverCode, /export\s*\{[\s\S]*default[\s\S]*\}/);
 });
 

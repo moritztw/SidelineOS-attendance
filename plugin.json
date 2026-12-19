@@ -14,7 +14,7 @@
     "notifications:send",
     "metrics:emit",
     "ui:entity-slot",
-    "ui:home-widget",
+    "ui:entity-embed",
     "ui:account-panel",
     "ui:space-panel"
   ],
@@ -82,15 +82,40 @@
       }
     ]
   },
-  "widgets": [
+  "entities": [
     {
-      "id": "open-rsvps",
-      "title": "Offene Rückmeldungen",
-      "description": "Anstehende Termine mit ausstehender Zu- oder Absage im Überblick.",
+      "type": "preset",
+      "presetId": "open-rsvps",
+      "kind": "preset",
+      "label": "Offene Rückmeldungen",
+      "labelEn": "Open Responses",
+      "description": "Deine anstehenden Termine mit ausstehender Zu- oder Absage inklusive 1-Klick-Rückmeldung.",
+      "icon": "clipboard-check",
+      "modes": ["card", "embed"],
       "scopes": ["user", "space"],
-      "size": "md",
-      "order": 20,
-      "routeSegment": "overview"
+      "pickerEnabled": true,
+      "pinnableToHome": true,
+      "defaultPinned": true,
+      "defaultSpan": "half",
+      "allowedSubjectModes": ["viewer"],
+      "defaultSubjectMode": "viewer"
+    },
+    {
+      "type": "preset",
+      "presetId": "next-event-status",
+      "kind": "preset",
+      "label": "Status nächster Termin",
+      "labelEn": "Next Event Attendance",
+      "description": "Aggregierte Zusagen, Unsicherheiten, Absagen und offene Rückmeldungen für den nächsten Termin im Bereich.",
+      "icon": "activity",
+      "modes": ["card", "embed"],
+      "scopes": ["space"],
+      "pickerEnabled": true,
+      "pinnableToHome": true,
+      "defaultPinned": false,
+      "defaultSpan": "half",
+      "allowedSubjectModes": ["space"],
+      "defaultSubjectMode": "space"
     }
   ],
   "entitySlots": [
@@ -100,7 +125,8 @@
       "label": "Anwesenheit",
       "labelEn": "Attendance",
       "order": 10,
-      "placement": "card"
+      "placement": "card",
+      "region": "sidebar"
     },
     {
       "id": "calendar.event.card.badges",
@@ -108,7 +134,8 @@
       "label": "Anwesenheits-Badge",
       "labelEn": "Attendance Badge",
       "order": 10,
-      "placement": "card"
+      "placement": "card",
+      "region": "badge"
     }
   ]
 }
